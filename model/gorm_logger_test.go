@@ -80,7 +80,7 @@ func TestSanitizeDBErrorStripsDriverMessage(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sanitizeDBError(tc.err)
+			got := SanitizeDBError(tc.err)
 			require.Error(t, got)
 			assert.Equal(t, tc.want, got.Error())
 			assert.NotContains(t, got.Error(), tc.leaked)
@@ -94,14 +94,14 @@ func TestSanitizeDBErrorSQLiteDriver(t *testing.T) {
 	execErr := db.Exec("INSERT INTO missing_table (k) VALUES (?)", "secret-value").Error
 	require.Error(t, execErr)
 
-	got := sanitizeDBError(execErr)
+	got := SanitizeDBError(execErr)
 	assert.Regexp(t, `^sqlite error \d+$`, got.Error())
 	assert.NotContains(t, got.Error(), "secret-value")
 }
 
 func TestSanitizeDBErrorKeepsNonDriverErrors(t *testing.T) {
 	err := fmt.Errorf("dial tcp 127.0.0.1:3306: connect: connection refused")
-	assert.Equal(t, err, sanitizeDBError(err))
+	assert.Equal(t, err, SanitizeDBError(err))
 }
 
 // 保护契约:经 gorm 真实链路,错误日志同时满足 SQL 参数化、驱动错误脱敏、

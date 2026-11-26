@@ -21,6 +21,7 @@ import { describe, expect, test, vi } from 'vitest'
 import { parseMarketplaceIndex } from '../lib/marketplace'
 import {
   parsePluginMetaPreview,
+  readPluginSourceParts,
   resolvePluginMetaPreview,
 } from '../lib/plugin-meta-preview'
 import type { MarketplacePlugin } from '../types'
@@ -46,7 +47,7 @@ const plugin: MarketplacePlugin = {
   ],
   models: ['latest-model'],
   protocols: ['openai_video'],
-  channelTypes: [61],
+  channelTypes: [62],
 }
 
 test('reads the selected Incho models, protocols and both native routes without requiring runtime hooks', () => {
@@ -84,7 +85,7 @@ test('supports comments, trailing commas, quoted keys and JavaScript string esca
     parsePluginMetaPreview(String.raw`export const /* declaration */ meta /* name */ = /* value */ {
     "models": [/* model */ '\x69ncho_\u006dusic', 'line\nquote\'slash\\',],
     baseUrl: "https://example.com/\u{1F3B5}",
-    auth: {type: 'api_key'}, channelTypes: [+61, 0x18],
+    auth: {type: 'api_key'}, channelTypes: [+62, 0x18],
   };`)
   expect(preview.status).toBe('parsed')
   expect(preview.fields.models).toEqual({
@@ -105,7 +106,7 @@ test('supports comments, trailing commas, quoted keys and JavaScript string esca
   expect(preview.fields.channelTypes).toEqual({
     state: 'value',
     origin: 'source',
-    value: [61, 24],
+    value: [62, 24],
   })
 })
 
@@ -321,4 +322,56 @@ test('preserves valid protocol declarations and empty model lists from the marke
   expect(
     index.plugins.find((entry) => entry.key === 'empty')?.protocols
   ).toEqual([])
+})
+
+test.each([
+  [
+    'a task plugin',
+    'export const meta = {key: "a"}\nexport function buildSubmitRequest() {}',
+    { task: true, provider: false, transform: false },
+  ],
+  [
+    'a provider plugin',
+    'export const meta = {key: "a", relay: [{incoming_path: "/v1/chat"}]}',
+    { task: false, provider: true, transform: false },
+  ],
+  [
+    'an empty relay list',
+    'export const meta = {key: "a", relay: []}',
+    { task: false, provider: false, transform: false },
+  ],
+  [
+    'a request processing plugin exporting a hook by name',
+    'export const meta = {key: "a"}\nconst check = () => {}\nexport { check as request }',
+    { task: false, provider: false, transform: true },
+  ],
+  [
+    'a renamed export that only looks like a hook',
+    'export const meta = {key: "a"}\nconst request = () => {}\nexport { request as other }',
+    { task: false, provider: false, transform: false },
+  ],
+])('reads the parts of %s from its code', (_name, source, parts) => {
+  expect(readPluginSourceParts(source)).toEqual(parts)
+})
+
+test.each([
+  [
+    'meta is built at run time',
+    'export const meta = makeMeta()\nexport function reply() {}',
+  ],
+  // The literal has no relay, but the gateway loads the routes added later.
+  [
+    'later code changes meta',
+    'export const meta = {key: "a"}\nmeta.relay = [{incoming_path: "/v1/chat"}]',
+  ],
+  [
+    'meta is passed to other code',
+    'export const meta = {key: "a"}\nsetup(meta)',
+  ],
+  [
+    'the code does not parse',
+    'export const meta = {key: "a"}\nexport function (',
+  ],
+])('cannot read the parts when %s', (_name, source) => {
+  expect(readPluginSourceParts(source)).toBeNull()
 })

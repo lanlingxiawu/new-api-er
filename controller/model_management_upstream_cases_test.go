@@ -56,15 +56,19 @@ func modelManagementDB(t *testing.T, kind, dsn string) *gorm.DB {
 	common.RedisEnabled, common.MemoryCacheEnabled = false, false
 	common.OptionMap = map[string]string{}
 	if kind == "sqlite" {
-		common.SQLitePath = isolatedDSN
+		// Match the deployed SQLite writer locking and busy timeout.
+		common.SQLitePath = isolatedDSN + "?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_txlock=immediate"
 		isolatedDSN = "local"
 	}
 	t.Setenv("SQL_DSN", isolatedDSN)
 	t.Setenv("LOG_SQL_DSN", "")
+	// A worker reads the legacy token deadline during InitDB before the fixture
+	// creates the rest of the schema. Provision its options table first.
+	require.NoError(t, database.AutoMigrate(&model.Option{}))
 	require.NoError(t, model.InitDB())
 	database = model.DB
 	model.LOG_DB = database
-	require.NoError(t, database.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.User{}, &model.AuditLog{}))
+	require.NoError(t, database.AutoMigrate(&model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}, &model.User{}, &model.AuditLog{}))
 	for _, value := range restoreRatios {
 		require.NoError(t, value.restore("{}"))
 	}

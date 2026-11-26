@@ -54,8 +54,9 @@ export const LOG_DETAIL_ROW = {
   streamDiagnostic: 27,
   subscription: 28,
   paramOverride: 29,
-  content: 30,
-  footer: 31,
+  requestPlugins: 30,
+  content: 31,
+  footer: 32,
 } as const
 
 export type LogDetailRow = keyof typeof LOG_DETAIL_ROW

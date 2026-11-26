@@ -61,7 +61,7 @@ func RequireSystemSettingsScope(action string) func(c *gin.Context) {
 		}
 
 		role := c.GetInt("role")
-		if scope == "security.audit-monitor" && role != common.RoleRootUser {
+		if (scope == settingsaccess.ScopeAuditSecurityMonitor || scope == settingsaccess.ScopeModelSquareOrder) && role != common.RoleRootUser {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

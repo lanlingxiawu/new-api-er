@@ -102,6 +102,7 @@ var channelReadOnlyFields = map[string]struct{}{
 	"response_time":              {},
 	"balance":                    {},
 	"balance_updated_time":       {},
+	"balance_detail":             {},
 	"used_quota":                 {},
 	"account_balance":            {},
 	"account_balance_configured": {},
@@ -126,6 +127,9 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	}
 	if _, ok := requestData["response_time"]; ok {
 		channel.ResponseTime = 0
+	}
+	if _, ok := requestData["balance_detail"]; ok {
+		channel.BalanceDetail = nil
 	}
 	if _, ok := requestData["balance"]; ok {
 		channel.Balance = 0

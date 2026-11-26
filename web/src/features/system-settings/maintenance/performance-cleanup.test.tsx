@@ -60,6 +60,7 @@ afterEach(() => {
 
 const defaults = {
   'performance_setting.body_governance_enabled': false,
+  'performance_setting.image_reencode_concurrency': 0,
   'performance_setting.body_memory_budget_mb': 0,
   'performance_setting.disk_cache_enabled': false,
   'performance_setting.disk_cache_threshold_mb': 10,

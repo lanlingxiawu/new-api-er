@@ -61,15 +61,16 @@ func TestAdaptorUsesExactRouteAndQueryAuth(t *testing.T) {
 // URL, and a channel proxy is dialed before the upstream; a failed handshake
 // must hide both.
 func TestAdaptorMasksDialedHostsInDialFailure(t *testing.T) {
-	// Make proxy DNS failure deterministic, independent of local DNS/proxy software.
-	previousDial := websocket.DefaultDialer.NetDialContext
-	t.Cleanup(func() { websocket.DefaultDialer.NetDialContext = previousDial })
-	websocket.DefaultDialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		if strings.HasPrefix(address, "egress.private.invalid:") {
-			return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{Err: "no such host", Name: "egress.private.invalid", IsNotFound: true}}
+	originalDialer := websocket.DefaultDialer
+	dialer := *originalDialer
+	dialer.NetDialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasPrefix(address, "localhost:") {
+			return (&net.Dialer{}).DialContext(ctx, network, address)
 		}
-		return (&net.Dialer{}).DialContext(ctx, network, address)
+		return nil, fmt.Errorf("dial %s %s: test connection failure", network, address)
 	}
+	websocket.DefaultDialer = &dialer
+	t.Cleanup(func() { websocket.DefaultDialer = originalDialer })
 
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)

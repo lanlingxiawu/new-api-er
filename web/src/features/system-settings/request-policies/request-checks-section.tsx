@@ -21,28 +21,24 @@ import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
   FormDescription,
   FormField,
-  FormItem,
   FormLabel,
-  FormMessage,
 } from '@/components/ui/form'
+import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
   SettingsForm,
   SettingsControlGroup,
-  SettingsControlChildren,
   SettingsSwitchContent,
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
+import { useSettingsPageAccess } from '../components/settings-page-access-context'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
@@ -50,9 +46,6 @@ import { useSavePolicy } from './use-save-policy'
 
 const sensitiveSchema = z.object({
   StreamProtocolValidationEnabled: z.boolean().optional(),
-  CheckSensitiveEnabled: z.boolean(),
-  CheckSensitiveOnPromptEnabled: z.boolean(),
-  SensitiveWords: z.string().optional(),
 })
 
 type SensitiveFormValues = z.infer<typeof sensitiveSchema>
@@ -66,6 +59,7 @@ export function RequestChecksSection({
   defaultValues,
   legacyValue,
 }: RequestChecksSectionProps) {
+  const { canEdit } = useSettingsPageAccess()
   const { t } = useTranslation()
   const updateOption = useSavePolicy()
   const form = useForm<SensitiveFormValues>({
@@ -76,6 +70,7 @@ export function RequestChecksSection({
   useResetForm(form, defaultValues)
 
   const onSubmit = async (values: SensitiveFormValues) => {
+    if (!canEdit) return
     const updates = Object.entries(values).filter(
       ([key, value]) =>
         value !== defaultValues[key as keyof SensitiveFormValues]
@@ -138,7 +133,7 @@ export function RequestChecksSection({
                             type='button'
                             variant='link'
                             size='sm'
-                            disabled={form.formState.isSubmitting}
+                            disabled={!canEdit || form.formState.isSubmitting}
                             onClick={() => field.onChange(legacyValue)}
                           >
                             {legacyValue
@@ -152,105 +147,13 @@ export function RequestChecksSection({
                     <Switch
                       checked={field.value ?? true}
                       onCheckedChange={field.onChange}
-                      disabled={form.formState.isSubmitting}
+                      disabled={!canEdit || form.formState.isSubmitting}
                     />
                   </FormControl>
                 </SettingsSwitchItem>
               )}
             />
           </SettingsControlGroup>
-          <h3 className='text-sm font-medium'>{t('Request text filtering')}</h3>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Checks text extracted from supported requests against keywords, ignoring case. A match rejects the request before upstream processing and does not affect channel health. Images, audio and generated responses are not checked.'
-            )}
-          </p>
-          <Alert>
-            <AlertDescription>
-              {form.watch('CheckSensitiveEnabled') &&
-              form.watch('CheckSensitiveOnPromptEnabled') &&
-              form.watch('SensitiveWords')?.trim()
-                ? t(
-                    'Request text filtering will apply after saving these settings.'
-                  )
-                : t(
-                    'To filter request text, enable filtering and prompt inspection, and add at least one keyword.'
-                  )}
-            </AlertDescription>
-          </Alert>
-          <SettingsControlGroup>
-            <FormField
-              control={form.control}
-              name='CheckSensitiveEnabled'
-              render={({ field }) => (
-                <SettingsSwitchItem>
-                  <SettingsSwitchContent>
-                    <FormLabel>{t('Enable filtering')}</FormLabel>
-                    <FormDescription>
-                      {t(
-                        'Blocks messages when sensitive keywords are detected.'
-                      )}
-                    </FormDescription>
-                  </SettingsSwitchContent>
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                </SettingsSwitchItem>
-              )}
-            />
-
-            <SettingsControlChildren>
-              <FormField
-                control={form.control}
-                name='CheckSensitiveOnPromptEnabled'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>{t('Inspect user prompts')}</FormLabel>
-                      <FormDescription>
-                        {t(
-                          'When enabled, prompts are scanned before reaching upstream models.'
-                        )}
-                      </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        disabled={!form.watch('CheckSensitiveEnabled')}
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                  </SettingsSwitchItem>
-                )}
-              />
-            </SettingsControlChildren>
-          </SettingsControlGroup>
-
-          <FormField
-            control={form.control}
-            name='SensitiveWords'
-            render={({ field }) => (
-              <FormItem>
-                <FormLabel>{t('Blocked keywords')}</FormLabel>
-                <FormControl>
-                  <Textarea
-                    rows={12}
-                    placeholder={t('Enter one keyword per line')}
-                    {...field}
-                  />
-                </FormControl>
-                <FormDescription>
-                  {t(
-                    'Each line represents one keyword. Leave blank to disable the list but keep the switch states.'
-                  )}
-                </FormDescription>
-                <FormMessage />
-              </FormItem>
-            )}
-          />
         </SettingsForm>
       </Form>
     </SettingsSection>

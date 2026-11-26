@@ -177,7 +177,7 @@ func GetAndValidateAlphaSearchRequest(c *gin.Context) (*dto.AlphaSearchRequest, 
 // upstream validates query/url itself, and no field changes the per-call price.
 func GetAndValidateDeepSeekToolsRequest(c *gin.Context) (*dto.DeepSeekToolsRequest, error) {
 	request := &dto.DeepSeekToolsRequest{}
-	if err := common.UnmarshalBodyReusable(c, request); err != nil {
+	if err := common.UnmarshalBodyReusableNoCopy(c, request); err != nil {
 		return nil, err
 	}
 	storage, err := common.GetBodyStorage(c)

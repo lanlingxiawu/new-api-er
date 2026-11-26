@@ -126,6 +126,12 @@ func (w *StreamWriter) Write(p []byte) (n int, err error) {
 		if scope := classifyStreamSuccessEvent(event, data); scope != streamSuccessNone {
 			w.session.mu.Lock()
 			blocked := w.session.state.Reason != "" || (scope == streamSuccessResponse && !w.session.state.Complete)
+			// A reply check writes its rejection and [DONE] together. Here the
+			// marker terminates the error frame, without claiming upstream success.
+			if w.session.state.Reason == StreamEndReasonReplyStopped && bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) &&
+				len(w.delivered) > 0 && IsStreamErrorEvent("", w.delivered[len(w.delivered)-1]) {
+				blocked = false
+			}
 			if scope == streamSuccessClaudeDelta && !w.session.claudeStop && !w.session.state.Complete {
 				blocked = true
 			}

@@ -247,6 +247,7 @@ func UpdatePasskeyDomainOptions(values map[string]string, preview bool, confirma
 	if receipt != nil {
 		audit[0].Merge(receipt)
 	}
+	BumpSyncTopic(SyncTopicOptions)
 	applyPasskeyDomainOptions(values)
 	for key, value := range values {
 		if !IsPasskeyDomainOption(key) {

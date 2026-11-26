@@ -48,6 +48,8 @@ import {
 } from '@/components/drawer-layout'
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
+import { PasswordInput } from '@/components/password-input'
+import { PasswordStrength } from '@/components/password-strength'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -711,10 +713,17 @@ export function UsersMutateDrawer({
                             render={({ field }) => (
                               <FormItem className='sm:col-span-2'>
                                 <FormLabel>{t('Password')}</FormLabel>
-                                <FormControl>
-                                  <Input
+                                <FormControl
+                                  describedBy={
+                                    !isUpdate || field.value
+                                      ? 'user-password-strength'
+                                      : undefined
+                                  }
+                                >
+                                  <PasswordInput
                                     {...field}
-                                    type='password'
+                                    value={field.value ?? ''}
+                                    autoComplete='new-password'
                                     placeholder={
                                       isUpdate
                                         ? t('Leave empty to keep unchanged')
@@ -722,6 +731,7 @@ export function UsersMutateDrawer({
                                     }
                                   />
                                 </FormControl>
+                                <PasswordStrength id='user-password-strength' value={field.value ?? ''} quietWhenEmpty={isUpdate} />
                                 <FormMessage />
                               </FormItem>
                             )}

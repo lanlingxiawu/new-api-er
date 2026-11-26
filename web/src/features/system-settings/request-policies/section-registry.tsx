@@ -29,9 +29,6 @@ const POLICY_SECTIONS = [
     build: (settings: RequestPolicySettings) => (
       <RequestChecksSection
         defaultValues={{
-          CheckSensitiveEnabled: settings.CheckSensitiveEnabled,
-          CheckSensitiveOnPromptEnabled: settings.CheckSensitiveOnPromptEnabled,
-          SensitiveWords: settings.SensitiveWords,
           StreamProtocolValidationEnabled:
             settings['stream_protocol_validation_setting.enabled'] === 'null'
               ? undefined

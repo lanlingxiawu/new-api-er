@@ -115,7 +115,7 @@ func claudeParityFixtures() map[string]string {
 }
 
 // The golden was recorded by these same fixtures against official main
-// bd6bb5301. Only timestamps are normalized; event order and content are hashed.
+// 81c1fd20e. Only timestamps are normalized; event order and content are hashed.
 func TestClaudeMainStreamParity(t *testing.T) {
 	previous := constant.StreamingTimeout
 	constant.StreamingTimeout = 1

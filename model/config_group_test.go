@@ -35,7 +35,7 @@ func useConfigGroupDB(t *testing.T) *gorm.DB {
 
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&Option{}))
+	require.NoError(t, db.AutoMigrate(&Option{}, &SystemTask{}))
 	DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.OptionMapRWMutex.Lock()

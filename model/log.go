@@ -488,6 +488,9 @@ type RecordConsumeLogParams struct {
 
 // RecordConsumeLog 记录消费日志，返回插入的 log.Id（失败时返回 0）。
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) int {
+	// Request plugin report hooks read what the request settled, whether or
+	// not consume logs are kept.
+	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
 	if !common.LogConsumeEnabled {
 		return 0
 	}

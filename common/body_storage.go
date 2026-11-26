@@ -4,17 +4,21 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/MoeForge/moego/ojson"
 )
 
 // BodyStorage 请求体存储接口
 type BodyStorage interface {
 	io.ReadSeeker
 	io.Closer
-	// Bytes 获取全部内容
+	// Bytes returns read-only contents. Store edits in a new BodyStorage;
+	// decoded strings and raw JSON may still refer to these bytes.
 	Bytes() ([]byte, error)
 	// Size 获取数据大小
 	Size() int64
@@ -35,6 +39,26 @@ type ReplayableBody interface {
 	io.Reader
 	Size() int64
 	NewReader() (io.ReadCloser, error)
+}
+
+// ReadBodyJSONFields returns owned copies of the requested values. For valid JSON,
+// simple member and array-index paths read disk storage through a bounded window.
+func ReadBodyJSONFields(storage BodyStorage, paths ...string) ([]ojson.Result, error) {
+	if storage.IsDisk() {
+		reader, err := storage.NewReader()
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		if readerAt, ok := reader.(io.ReaderAt); ok {
+			return ojson.GetManyReaderAt(readerAt, storage.Size(), paths...)
+		}
+	}
+	data, err := storage.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return ojson.GetManyBytes(data, paths...), nil
 }
 
 // ErrStorageClosed 存储已关闭错误
@@ -102,7 +126,9 @@ func (m *memoryStorage) Bytes() ([]byte, error) {
 	if atomic.LoadInt32(&m.closed) == 1 {
 		return nil, ErrStorageClosed
 	}
-	return m.data, nil
+	// Without spare capacity an append by one reader cannot write where
+	// another reader's append landed.
+	return m.data[:len(m.data):len(m.data)], nil
 }
 
 func (m *memoryStorage) NewReader() (io.ReadCloser, error) {
@@ -127,6 +153,7 @@ func (m *memoryStorage) IsDisk() bool {
 
 // diskStorage 磁盘存储实现
 type diskStorage struct {
+	readers  int
 	file     *os.File
 	filePath string
 	size     int64
@@ -196,9 +223,11 @@ func (d *diskStorage) Seek(offset int64, whence int) (int64, error) {
 func (d *diskStorage) Close() error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if atomic.CompareAndSwapInt32(&d.closed, 0, 1) {
-		_ = d.file.Close()
+	atomic.StoreInt32(&d.closed, 1)
+	if d.readers != 0 {
+		return nil
 	}
+	_ = d.file.Close()
 	return RemoveDiskCacheFile(d.filePath)
 }
 
@@ -242,16 +271,28 @@ func (d *diskStorage) NewReader() (io.ReadCloser, error) {
 	if atomic.LoadInt32(&d.closed) == 1 {
 		return nil, ErrStorageClosed
 	}
-	// A separate file descriptor over the same cache file: an independent
-	// cursor at zero copy cost. Closing the returned reader closes only that
-	// descriptor; the storage keeps owning the primary descriptor and the
-	// file's lifetime. Readers opened before Close stay usable even after the
-	// file is unlinked, as the descriptor keeps the inode alive.
-	file, err := os.Open(d.filePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open body cache file for replay: %w", err)
-	}
-	return file, nil
+	d.readers++
+	return &diskBodyCursor{SectionReader: io.NewSectionReader(d.file, 0, d.size), storage: d}, nil
+}
+
+type diskBodyCursor struct {
+	*io.SectionReader
+	storage *diskStorage
+	once    sync.Once
+}
+
+func (r *diskBodyCursor) Close() (err error) {
+	r.once.Do(func() {
+		d := r.storage
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.readers--
+		if d.readers == 0 && atomic.LoadInt32(&d.closed) != 0 {
+			_ = d.file.Close()
+			err = RemoveDiskCacheFile(d.filePath)
+		}
+	})
+	return err
 }
 
 func (d *diskStorage) Size() int64 {
@@ -262,7 +303,8 @@ func (d *diskStorage) IsDisk() bool {
 	return true
 }
 
-// CreateBodyStorage 根据数据大小创建合适的存储
+// CreateBodyStorage stores data in memory or on disk according to cache settings.
+// It takes ownership of data; callers must keep its backing array immutable.
 func CreateBodyStorage(data []byte) (BodyStorage, error) {
 	if cfg := GetDiskCacheConfig(); cfg.GovernanceEnabled {
 		return createGovernedBodyBytes(data, cfg)
@@ -333,27 +375,69 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 	return storage, nil
 }
 
+// replayableBodyReader is the body of one outbound request. It reads through a
+// cursor of its own, opened on the first Read: the shared storage cursor would
+// let a transport still writing an earlier attempt, or any GetBodyStorage seek,
+// move the position of this one. EOF and Close release only that cursor.
 type replayableBodyReader struct {
 	storage BodyStorage
+	mu      sync.Mutex
+	cursor  io.ReadCloser
+	ended   bool
+	closed  bool
 }
 
-func (r replayableBodyReader) Read(p []byte) (int, error) {
-	return r.storage.Read(p)
+func (r *replayableBodyReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	if r.ended {
+		return 0, io.EOF
+	}
+	if r.cursor == nil {
+		cursor, err := r.storage.NewReader()
+		if err != nil {
+			return 0, err
+		}
+		r.cursor = cursor
+	}
+	n, err := r.cursor.Read(p)
+	if err == io.EOF {
+		r.ended = true
+		_ = r.cursor.Close()
+		r.cursor = nil
+	}
+	return n, err
 }
 
-func (r replayableBodyReader) Size() int64 {
+// Close releases this request's cursor. The storage stays open for GetBody
+// replays and is closed by its owner.
+func (r *replayableBodyReader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	if r.cursor == nil {
+		return nil
+	}
+	err := r.cursor.Close()
+	r.cursor = nil
+	return err
+}
+
+func (r *replayableBodyReader) Size() int64 {
 	return r.storage.Size()
 }
 
-func (r replayableBodyReader) NewReader() (io.ReadCloser, error) {
+func (r *replayableBodyReader) NewReader() (io.ReadCloser, error) {
 	return r.storage.NewReader()
 }
 
-// NewReplayableBodyReader exposes the replay capabilities of storage without
-// exposing io.Closer. This keeps ownership of the storage lifecycle with the
-// caller instead of allowing net/http to close it as the request body.
+// NewReplayableBodyReader returns a request body over storage with its own
+// cursor. Closing the body, as net/http does, never closes the storage.
 func NewReplayableBodyReader(storage BodyStorage) ReplayableBody {
-	return replayableBodyReader{storage: storage}
+	return &replayableBodyReader{storage: storage}
 }
 
 // CleanupOldCacheFiles 清理旧的缓存文件（用于启动时清理残留）

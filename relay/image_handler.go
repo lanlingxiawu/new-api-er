@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -20,6 +21,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// outboundImageCounter is an image adaptor whose upstream body carries the
+// image count in a member other than n. OutboundImageCount reads the count
+// from that body, nil when the member is absent.
+type outboundImageCounter interface {
+	OutboundImageCount(body []byte) (*uint, error)
+}
 
 // ImageHelper 处理图片请求的透传/转换、上游调用和原有消费结算。
 // c 提供当前请求与渠道覆盖；info 保存请求及流式会话，按标准/已知原生 JSON 的实际出站张数同步完成约束。
@@ -58,28 +66,62 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	var jsonData []byte
 	// 只对已知 JSON 图片协议同步最终字段；MiniMax/xAI 使用 n，Ali 使用 parameters.n，multipart 保留旧路径。
 	imageCountPath := ""
+	var outbound struct {
+		N *uint `json:"n"`
+	}
+	validateQuantity := false
 
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
 		storage, err := common.GetBodyStorage(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
-		if strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
-			requestBody = common.NewReplayableBodyReader(storage)
-			if info.ApiType == constant.APITypeAli {
-				// 原生透传只认 parameters.n；使用已解析入口字段，不读取/记录请求流，也不采用顶层 n 或渠道覆盖。
-				info.UpdateStreamExpectedImages(imageReq.Extra["parameters"], "n")
+		if newAPIError = requestplugin.PassThrough(c, info, storage); newAPIError != nil {
+			return newAPIError
+		}
+		if !strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
+			counter, countsOwnMember := adaptor.(outboundImageCounter)
+			switch {
+			case countsOwnMember:
+				// The adaptor sends the count in its own member, which only
+				// it can read, so it reads the whole body.
+				var raw []byte
+				raw, err = storage.Bytes()
+				if err == nil {
+					err = common.Unmarshal(raw, &outbound)
+				}
+				if err == nil {
+					outbound.N, err = counter.OutboundImageCount(raw)
+				}
+			case storage.IsDisk():
+				reader, readErr := storage.NewReader()
+				if readErr != nil {
+					return types.NewErrorWithStatusCode(readErr, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				err = common.DecodeJsonBody(reader, &outbound)
+				_ = reader.Close()
+			default:
+				var raw []byte
+				raw, err = storage.Bytes()
+				if err == nil {
+					err = common.Unmarshal(raw, &outbound)
+				}
 			}
-		} else {
-			jsonData, err = storage.Bytes()
 			if err != nil {
-				return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				return types.NewErrorWithStatusCode(fmt.Errorf("invalid image billing parameters: %w", err), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+			validateQuantity = true
+			if common.DebugEnabled {
+				if raw, readErr := storage.Bytes(); readErr == nil {
+					logger.LogDebug(c, "image request body: %s", raw)
+				}
 			}
 			if info.ApiType == constant.APITypeAli {
 				// 原生 JSON 透传以最终出站的 parameters.n 为准。
 				imageCountPath = "parameters.n"
 			}
 		}
+		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
 		if err != nil {
@@ -96,6 +138,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 
 		switch convertedRequest.(type) {
 		case *bytes.Buffer:
+			if newAPIError = requestplugin.PassThrough(c, info, nil); newAPIError != nil {
+				return newAPIError
+			}
 			requestBody = convertedRequest.(io.Reader)
 		default:
 			jsonData, err = common.Marshal(convertedRequest)
@@ -103,12 +148,18 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 			}
 
+			if jsonData, newAPIError = requestplugin.Outbound(c, info, jsonData); newAPIError != nil {
+				return newAPIError
+			}
 			// apply param override
 			if len(info.ParamOverride) > 0 {
 				jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
 				if err != nil {
 					return newAPIErrorFromParamOverride(err)
 				}
+			}
+			if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
+				return newAPIError
 			}
 
 			switch info.ApiType {
@@ -125,13 +176,19 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	}
 	if jsonData != nil {
 		// This is a different trust boundary from ingress: channel overrides
-		// and pass-through bodies can change the quantity actually submitted.
-		var outbound struct {
-			N *uint `json:"n"`
+		// and request plugins can change the quantity actually submitted, in
+		// n or in the member the adaptor sends it in.
+		err := common.Unmarshal(jsonData, &outbound)
+		if counter, ok := adaptor.(outboundImageCounter); ok && err == nil {
+			outbound.N, err = counter.OutboundImageCount(jsonData)
 		}
-		if err := common.Unmarshal(jsonData, &outbound); err != nil {
+		if err != nil {
 			return types.NewErrorWithStatusCode(fmt.Errorf("invalid image billing parameters: %w", err), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		validateQuantity = true
+	}
+	if validateQuantity {
+		// Validate the count in the body sent upstream, including channel overrides.
 		quantityRequest := dto.ImageRequest{N: outbound.N}
 		if quantityRequest.N == nil {
 			quantityRequest.N = common.GetPointer(uint(imageCount))
@@ -140,6 +197,8 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+	}
+	if jsonData != nil {
 		if imageCountPath != "" {
 			info.UpdateStreamExpectedImages(jsonData, imageCountPath)
 		}
@@ -151,6 +210,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		defer closer.Close()
 		requestBody = body
 	}
+
 	if billingErr := service.PrepareImageBillingForRequest(c, info, imageCount); billingErr != nil {
 		return billingErr
 	}

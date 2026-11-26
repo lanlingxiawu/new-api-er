@@ -32,9 +32,9 @@ func TestGetEndpointTypesByChannelType(t *testing.T) {
 			et(constant.EndpointTypeOpenAI, constant.EndpointTypeOpenAIResponse)},
 		{"sora video", constant.ChannelTypeSora, "sora",
 			et(constant.EndpointTypeOpenAIVideo)},
-		{"default openai", constant.ChannelTypeDeepSeek, "deepseek-chat",
+		{"default openai", constant.ChannelTypeOpenAI, "deepseek-chat",
 			et(constant.EndpointTypeOpenAI)},
-		{"default response-only model", constant.ChannelTypeDeepSeek, "o3-pro",
+		{"default response-only model", constant.ChannelTypeOpenAI, "o3-pro",
 			et(constant.EndpointTypeOpenAIResponse)},
 	}
 	for _, tc := range cases {

@@ -144,6 +144,8 @@ Main Chain Impact：标记在开始读取前同步写入一次，校验复用已
 
 官方对照提交：`bd6bb53019fb7e21804b31ab7365c9b2097f4b6c`。`stream_policy_test.go` 的 440 个用例比较下游内容 SHA-256、错误返回和完整 usage，仅规范化时间戳。覆盖 55 个场景 × 4 种输出格式 × 普通读取/CRLF 逐字节读取，包括未闭合文本/工具块、缺 stop、错误 JSON、上游 error、缺失/零/负数/错误类型/溢出 usage、空流、ping、末尾缺换行、重复和非法索引、跨协议数据、SSE 变体、读失败、写失败、取消、idle timeout。通过真实 `BeginStreamAttempt` 包装和 `FinalizeStreamUsage` 后仍与官方一致。重录命令：`python scripts/testing/record-claude-main-parity.py <固定官方 checkout>`；脚本检查提交并使用只读 Go overlay，随后运行 `go test ./relay/channel/claude -run TestClaudeMainStreamParity -count=1`。
 
+2026-11-26 合并时在独立的官方 `81c1fd20efade39a5d5692c8018dfef4cfb30e1d` checkout 用上述脚本重新录制了 440 个夹具。与 11 月 10 日基准相比，Gemini 输出的 6 个场景（两种分片方式共 12 项）更新了下游内容摘要。全部夹具的 usage 及错误返回相同。
+
 严格开启另有 `TestClaudeValidationEnabledFaultProtocols`：33 个场景 × 4 种输出格式 × 逐字节/4 KiB 读取，共 264 组，检查资源关闭、只发一次错误、不伪造成功终态、重复收尾不改用量、零交付归零。`TestClaudeRequiredProtocolBoundaries` 检查新约束的字段边界和其他供应商不受影响；`TestClaudePolicyKeepsOtherProtocolSessions` 对全部 14 个 RelayFormat、开关两态检查入口不误停用其他协议会话。
 
 明确边界：部署侧分用户超时与当前请求超时所有权仍由本分支控制；main 模式不恢复官方统一 timeout 配置。写超时、扫描上限、管理员价格/倍率、额度安全、日志权限和账务入口保持本项目实现。空流和缺失 usage 的补全也遵循 main：例如空流可能返回估算输入量，不能继续宣称关闭模式仍执行严格路径的零响应归零。main 无严格块/累计参数检查，无法补回上游未生成的工具参数。

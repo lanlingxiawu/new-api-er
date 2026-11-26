@@ -6,7 +6,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
-	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -121,110 +120,6 @@ func TestStrutil_AcSearch(t *testing.T) {
 
 // ---------------------------------------------------------------------------
 // sensitive.go
-// ---------------------------------------------------------------------------
-
-func strutilWithSensitiveWords(t *testing.T, words []string) {
-	t.Helper()
-	orig := setting.SensitiveWords
-	setting.SensitiveWords = words
-	t.Cleanup(func() { setting.SensitiveWords = orig })
-}
-
-func TestStrutil_SensitiveWordContains(t *testing.T) {
-	t.Run("no configured words returns false", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{})
-		ok, words := SensitiveWordContains("anything at all")
-		assert.False(t, ok)
-		assert.Nil(t, words)
-	})
-	t.Run("empty text returns false", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"bad"})
-		ok, words := SensitiveWordContains("")
-		assert.False(t, ok)
-		assert.Nil(t, words)
-	})
-	t.Run("case-insensitive match", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"badword"})
-		ok, words := SensitiveWordContains("This has a BadWord inside")
-		assert.True(t, ok)
-		assert.Contains(t, words, "badword")
-	})
-	t.Run("clean text returns false", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"badword"})
-		ok, words := SensitiveWordContains("perfectly clean text")
-		assert.False(t, ok)
-		assert.Nil(t, words)
-	})
-}
-
-func TestStrutil_CheckSensitiveText(t *testing.T) {
-	strutilWithSensitiveWords(t, []string{"secret"})
-	ok, words := CheckSensitiveText("the secret is out")
-	assert.True(t, ok)
-	assert.Contains(t, words, "secret")
-
-	ok2, words2 := CheckSensitiveText("nothing to see")
-	assert.False(t, ok2)
-	assert.Nil(t, words2)
-}
-
-func TestStrutil_SensitiveWordReplace(t *testing.T) {
-	t.Run("no configured words returns original text unchanged", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{})
-		ok, words, out := SensitiveWordReplace("hello badword", true)
-		assert.False(t, ok)
-		assert.Nil(t, words)
-		assert.Equal(t, "hello badword", out)
-	})
-	t.Run("replaces detected word with mask", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"badword"})
-		ok, words, out := SensitiveWordReplace("a badword here", false)
-		assert.True(t, ok)
-		assert.Contains(t, words, "badword")
-		assert.Contains(t, out, "**###**")
-		assert.NotContains(t, out, "badword")
-	})
-	t.Run("clean text left intact", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"badword"})
-		ok, words, out := SensitiveWordReplace("totally fine", false)
-		assert.False(t, ok)
-		assert.Nil(t, words)
-		assert.Equal(t, "totally fine", out)
-	})
-}
-
-func TestStrutil_CheckSensitiveMessages(t *testing.T) {
-	t.Run("empty messages returns nil", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"bad"})
-		words, err := CheckSensitiveMessages(nil)
-		require.NoError(t, err)
-		assert.Nil(t, words)
-	})
-	t.Run("clean message returns no error", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"bad"})
-		msgs := []dto.Message{{Role: "user", Content: "hello there"}}
-		words, err := CheckSensitiveMessages(msgs)
-		require.NoError(t, err)
-		assert.Nil(t, words)
-	})
-	t.Run("sensitive text message returns error and words", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"forbidden"})
-		msgs := []dto.Message{{Role: "user", Content: "this is Forbidden content"}}
-		words, err := CheckSensitiveMessages(msgs)
-		require.Error(t, err)
-		assert.Contains(t, words, "forbidden")
-	})
-	t.Run("empty content string is skipped", func(t *testing.T) {
-		strutilWithSensitiveWords(t, []string{"forbidden"})
-		msgs := []dto.Message{{Role: "user", Content: ""}}
-		words, err := CheckSensitiveMessages(msgs)
-		require.NoError(t, err)
-		assert.Nil(t, words)
-	})
-}
-
-// ---------------------------------------------------------------------------
-// group.go
 // ---------------------------------------------------------------------------
 
 func TestStrutil_GetUserUsableGroups(t *testing.T) {

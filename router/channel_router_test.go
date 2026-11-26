@@ -4,9 +4,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -75,6 +77,23 @@ func TestVeridropRoutesUseIndependentDynamicPermissions(t *testing.T) {
 	}
 }
 
+func TestPluginLoginRoutesUseExpectedPermissions(t *testing.T) {
+	for _, route := range []string{
+		"POST /api/channel/:id/plugin_login", "POST /api/channel/:id/plugin_login/continue",
+		"POST /api/channel/plugin_login/callback", "GET /api/system-info/sync",
+		"PUT /api/request_plugin/instances", "POST /api/request_plugin/dry_run",
+	} {
+		rule, ok := middleware.AccessTokenRouteRule(route)
+		require.True(t, ok, route)
+		require.Equal(t, "session", rule.Kind(), route)
+	}
+
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/plugin_login", authz.ChannelSensitiveWrite, controller.StartPluginLogin)
+	assertChannelRoutePermission(t, http.MethodPost, "/:id/plugin_login/continue", authz.ChannelSensitiveWrite, controller.ContinuePluginLogin)
+	assertChannelRoutePermission(t, http.MethodPost, "/plugin_login/callback", authz.ChannelSensitiveWrite, controller.CompletePluginLoginCallback)
+	assertChannelRoutePermission(t, http.MethodGet, "/:id/plugin_credentials", authz.ChannelRead, controller.GetPluginCredentials)
+}
+
 func TestChannelStatusRoutesRegisterWithoutConflict(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -87,7 +106,7 @@ func TestChannelStatusRoutesRegisterWithoutConflict(t *testing.T) {
 
 func assertChannelRoutePermission(t *testing.T, method string, path string, permission authz.Permission, handler any) {
 	t.Helper()
-	for _, route := range channelPermissionRoutes {
+	for _, route := range slices.Concat(channelPermissionRoutes, channelSessionPermissionRoutes) {
 		if route.method == method && route.path == path {
 			assert.Equal(t, permission, route.permission)
 			assert.Equal(t, reflect.ValueOf(handler).Pointer(), reflect.ValueOf(route.handler).Pointer())

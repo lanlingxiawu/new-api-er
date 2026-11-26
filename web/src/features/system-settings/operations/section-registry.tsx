@@ -120,6 +120,8 @@ const OPERATIONS_SECTIONS = [
     build: (settings: OperationsSettings) => (
       <LogSettingsSection
         defaultValues={{
+          'system_task_setting.retention_days':
+            settings['system_task_setting.retention_days'] ?? 30,
           LogConsumeEnabled: Boolean(settings.LogConsumeEnabled),
           'data_cleanup_setting.error_log_batch_size':
             settings['data_cleanup_setting.error_log_batch_size'] ?? 5000,
@@ -163,6 +165,8 @@ const OPERATIONS_SECTIONS = [
         defaultValues={{
           'performance_setting.body_governance_enabled':
             settings['performance_setting.body_governance_enabled'] ?? false,
+          'performance_setting.image_reencode_concurrency':
+            settings['performance_setting.image_reencode_concurrency'] ?? 0,
           'performance_setting.body_memory_budget_mb':
             settings['performance_setting.body_memory_budget_mb'] ?? 0,
           'performance_setting.disk_cache_enabled':

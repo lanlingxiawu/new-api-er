@@ -3914,7 +3914,7 @@
     }
   },
   "gemini/done_foreign_protocol/bytewise=false": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -3954,7 +3954,7 @@
     }
   },
   "gemini/done_foreign_protocol/bytewise=true": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -4528,7 +4528,7 @@
     "usage": null
   },
   "gemini/missing_stop/bytewise=false": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -4568,7 +4568,7 @@
     }
   },
   "gemini/missing_stop/bytewise=true": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -5480,7 +5480,7 @@
     }
   },
   "gemini/read_error/bytewise=false": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -5520,7 +5520,7 @@
     }
   },
   "gemini/read_error/bytewise=true": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -5718,7 +5718,7 @@
     }
   },
   "gemini/start_only/bytewise=false": {
-    "downstream_sha256": "3086838a3c70ed4e073b915f3f8ad07ca5efef1dc4ce6e63e336dc4510074bcb",
+    "downstream_sha256": "ed0abb9204276f66b6dce4b5b1a9f5d8d3948f15057e8aac73d7fa64c29dd372",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -5758,7 +5758,7 @@
     }
   },
   "gemini/start_only/bytewise=true": {
-    "downstream_sha256": "3086838a3c70ed4e073b915f3f8ad07ca5efef1dc4ce6e63e336dc4510074bcb",
+    "downstream_sha256": "ed0abb9204276f66b6dce4b5b1a9f5d8d3948f15057e8aac73d7fa64c29dd372",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -5798,7 +5798,7 @@
     }
   },
   "gemini/stop_without_delta/bytewise=false": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -5838,7 +5838,7 @@
     }
   },
   "gemini/stop_without_delta/bytewise=true": {
-    "downstream_sha256": "0c1926d10f7f33dc4b6185bbcda8e32ec025c32bfc55558e46ce7a0b1e7ba48b",
+    "downstream_sha256": "0254ca7c1a62a2d89cbeaacca275a7019986f0dcae551d497603752e6122b5e1",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -6444,7 +6444,7 @@
     }
   },
   "gemini/usage_omitted_final/bytewise=false": {
-    "downstream_sha256": "ba10577e2470b4931fd3dd9d6785f976abe8cb2e07b74b3a19f1aec87cca88db",
+    "downstream_sha256": "54318dfd511a8bf826e76f40f3910e19c7071e3e814fdc3aae487e42ea105a82",
     "error": "",
     "usage": {
       "billing_usage": {
@@ -6483,7 +6483,7 @@
     }
   },
   "gemini/usage_omitted_final/bytewise=true": {
-    "downstream_sha256": "ba10577e2470b4931fd3dd9d6785f976abe8cb2e07b74b3a19f1aec87cca88db",
+    "downstream_sha256": "54318dfd511a8bf826e76f40f3910e19c7071e3e814fdc3aae487e42ea105a82",
     "error": "",
     "usage": {
       "billing_usage": {

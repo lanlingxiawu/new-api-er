@@ -50,6 +50,7 @@ func saveStreamValidationOptions(values map[string]string, audit ...*AuditChange
 	}); err != nil {
 		return err
 	}
+	BumpSyncTopic(SyncTopicOptions)
 	if receipt != nil {
 		audit[0].Merge(receipt)
 	}

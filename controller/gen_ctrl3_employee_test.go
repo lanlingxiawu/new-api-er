@@ -50,7 +50,7 @@ func mkTier(t *testing.T, level int, group string, threshold, rate float64) *mod
 	return tier
 }
 
-func idParam(ctx *gin.Context, key, val string) {
+func setTestRouteParam(ctx *gin.Context, key, val string) {
 	ctx.Params = append(ctx.Params, gin.Param{Key: key, Value: val})
 }
 
@@ -143,7 +143,7 @@ func TestAdminUpdateEmployee_Success(t *testing.T) {
 	requireDB(t)
 	_, emp := mkEmployee(t, nil)
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/employee/"+strconv.Itoa(emp.Id), UpdateEmployeeRequest{Status: 2, Remark: "upd"})
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 1)
 	AdminUpdateEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -152,7 +152,7 @@ func TestAdminUpdateEmployee_Success(t *testing.T) {
 
 func TestAdminUpdateEmployee_InvalidId(t *testing.T) {
 	ctx, rec := newRawCtx(t, http.MethodPut, "/api/admin/employee/x", "{}")
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	AdminUpdateEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -163,7 +163,7 @@ func TestAdminUpdateEmployee_InvalidId(t *testing.T) {
 func TestAdminUpdateEmployee_NotFound(t *testing.T) {
 	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/employee/999999991", UpdateEmployeeRequest{Status: 1})
-	idParam(ctx, "id", "999999991")
+	setTestRouteParam(ctx, "id", "999999991")
 	asAdmin(ctx, 1)
 	AdminUpdateEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -174,7 +174,7 @@ func TestAdminUpdateEmployee_NotFound(t *testing.T) {
 func TestAdminUpdateEmployee_BadStatus(t *testing.T) {
 	// status must be 1..2 -> validation error for 5.
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/employee/1", UpdateEmployeeRequest{Status: 5})
-	idParam(ctx, "id", "1")
+	setTestRouteParam(ctx, "id", "1")
 	asAdmin(ctx, 1)
 	AdminUpdateEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -187,7 +187,7 @@ func TestAdminDeleteEmployee_Success(t *testing.T) {
 	requireDB(t)
 	_, emp := mkEmployee(t, nil)
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/admin/employee/"+strconv.Itoa(emp.Id), nil)
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 1)
 	AdminDeleteEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -196,7 +196,7 @@ func TestAdminDeleteEmployee_Success(t *testing.T) {
 
 func TestAdminDeleteEmployee_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/admin/employee/x", nil)
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	AdminDeleteEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -211,7 +211,7 @@ func TestAdminAddEmployeePerformance_Success(t *testing.T) {
 	_, emp := mkEmployee(t, nil)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/performance",
 		AddEmployeePerformanceRequest{ProfitUsd: 1.5, Reason: "bonus"})
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 7)
 	AdminAddEmployeePerformance(ctx)
 	resp := decodeResp(t, rec)
@@ -244,7 +244,7 @@ func TestAdminEmployeePerformance_WritesAuditLogNotManageLog(t *testing.T) {
 
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/performance",
 		AddEmployeePerformanceRequest{ProfitUsd: 1.5, Reason: "bonus"})
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, operator.Id)
 	AdminAddEmployeePerformance(ctx)
 	require.True(t, decodeResp(t, rec).Success, "body: %s", rec.Body.String())
@@ -265,7 +265,7 @@ func TestAdminEmployeePerformance_WritesAuditLogNotManageLog(t *testing.T) {
 
 	revertCtx, revertRec := newCtx(t, http.MethodPost,
 		"/api/admin/employee/performance/"+strconv.Itoa(commissionLog.Id)+"/revert", nil)
-	idParam(revertCtx, "logId", strconv.Itoa(commissionLog.Id))
+	setTestRouteParam(revertCtx, "logId", strconv.Itoa(commissionLog.Id))
 	asAdmin(revertCtx, operator.Id)
 	AdminRevertPerformanceAdjustment(revertCtx)
 	require.True(t, decodeResp(t, revertRec).Success, "body: %s", revertRec.Body.String())
@@ -298,7 +298,7 @@ func TestAdminAddEmployeePerformance_AllowsAmountBeyondBillingQuotaLimit(t *test
 	_, emp := mkEmployee(t, nil)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/performance",
 		AddEmployeePerformanceRequest{ProfitUsd: 100_000, Reason: "large adjustment"})
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 7)
 	AdminAddEmployeePerformance(ctx)
 	resp := decodeResp(t, rec)
@@ -315,7 +315,7 @@ func TestAdminAddEmployeePerformance_EmployeeNotFound(t *testing.T) {
 	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/999999991/performance",
 		AddEmployeePerformanceRequest{ProfitUsd: 1})
-	idParam(ctx, "id", "999999991")
+	setTestRouteParam(ctx, "id", "999999991")
 	asAdmin(ctx, 1)
 	AdminAddEmployeePerformance(ctx)
 	resp := decodeResp(t, rec)
@@ -329,7 +329,7 @@ func TestAdminAddEmployeePerformance_OutOfRange(t *testing.T) {
 	// Huge value overflows int32 quota bounds -> "out of range".
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/performance",
 		AddEmployeePerformanceRequest{ProfitUsd: 1e30})
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 1)
 	AdminAddEmployeePerformance(ctx)
 	resp := decodeResp(t, rec)
@@ -341,7 +341,7 @@ func TestAdminAddEmployeePerformance_OutOfRange(t *testing.T) {
 
 func TestAdminRevertPerformanceAdjustment_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/performance/x/revert", nil)
-	idParam(ctx, "logId", "x")
+	setTestRouteParam(ctx, "logId", "x")
 	asAdmin(ctx, 1)
 	AdminRevertPerformanceAdjustment(ctx)
 	resp := decodeResp(t, rec)
@@ -352,7 +352,7 @@ func TestAdminRevertPerformanceAdjustment_InvalidId(t *testing.T) {
 func TestAdminRevertPerformanceAdjustment_NotFound(t *testing.T) {
 	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/performance/999999991/revert", nil)
-	idParam(ctx, "logId", "999999991")
+	setTestRouteParam(ctx, "logId", "999999991")
 	asAdmin(ctx, 1)
 	AdminRevertPerformanceAdjustment(ctx)
 	resp := decodeResp(t, rec)
@@ -457,7 +457,7 @@ func TestAdminChannelCost_UpsertListDelete(t *testing.T) {
 
 	// Delete.
 	ctx4, rec4 := newCtx(t, http.MethodDelete, "/api/admin/channel/cost/"+strconv.Itoa(ch.Id), nil)
-	idParam(ctx4, "channel_id", strconv.Itoa(ch.Id))
+	setTestRouteParam(ctx4, "channel_id", strconv.Itoa(ch.Id))
 	asAdmin(ctx4, 1)
 	AdminDeleteChannelCost(ctx4)
 	require.True(t, decodeResp(t, rec4).Success)
@@ -472,7 +472,7 @@ func TestAdminUpsertChannelCost_BadJSON(t *testing.T) {
 
 func TestAdminDeleteChannelCost_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/admin/channel/cost/x", nil)
-	idParam(ctx, "channel_id", "x")
+	setTestRouteParam(ctx, "channel_id", "x")
 	asAdmin(ctx, 1)
 	AdminDeleteChannelCost(ctx)
 	resp := decodeResp(t, rec)
@@ -519,14 +519,14 @@ func TestAdminTier_CreateUpdateDelete(t *testing.T) {
 	// Update.
 	ctx2, rec2 := newCtx(t, http.MethodPut, "/api/admin/employee/tiers/"+strconv.FormatInt(created.Id, 10),
 		UpdateTierRequest{Level: 2, Group: grp, ThresholdUsd: 100, Rate: 0.2})
-	idParam(ctx2, "id", strconv.FormatInt(created.Id, 10))
+	setTestRouteParam(ctx2, "id", strconv.FormatInt(created.Id, 10))
 	asAdmin(ctx2, 1)
 	AdminUpdateTier(ctx2)
 	require.True(t, decodeResp(t, rec2).Success)
 
 	// Delete.
 	ctx3, rec3 := newCtx(t, http.MethodDelete, "/api/admin/employee/tiers/"+strconv.FormatInt(created.Id, 10), nil)
-	idParam(ctx3, "id", strconv.FormatInt(created.Id, 10))
+	setTestRouteParam(ctx3, "id", strconv.FormatInt(created.Id, 10))
 	asAdmin(ctx3, 1)
 	AdminDeleteTier(ctx3)
 	require.True(t, decodeResp(t, rec3).Success)
@@ -549,7 +549,7 @@ func TestAdminCreateTier_RateTooHigh(t *testing.T) {
 
 func TestAdminUpdateTier_InvalidId(t *testing.T) {
 	ctx, rec := newRawCtx(t, http.MethodPut, "/api/admin/employee/tiers/x", "{}")
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	AdminUpdateTier(ctx)
 	resp := decodeResp(t, rec)
@@ -561,7 +561,7 @@ func TestAdminUpdateTier_NotFound(t *testing.T) {
 	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/employee/tiers/999999991",
 		UpdateTierRequest{Level: 1, Rate: 0.1})
-	idParam(ctx, "id", "999999991")
+	setTestRouteParam(ctx, "id", "999999991")
 	asAdmin(ctx, 1)
 	AdminUpdateTier(ctx)
 	resp := decodeResp(t, rec)
@@ -571,7 +571,7 @@ func TestAdminUpdateTier_NotFound(t *testing.T) {
 
 func TestAdminDeleteTier_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/admin/employee/tiers/x", nil)
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	AdminDeleteTier(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -585,7 +585,7 @@ func TestAdminSetEmployeeTier_Success(t *testing.T) {
 	tier := mkTier(t, 1, uniq("g"), 0, 0.1)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/tier",
 		SetEmployeeTierRequest{TierId: tier.Id, Source: "manual"})
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 1)
 	AdminSetEmployeeTier(ctx)
 	require.True(t, decodeResp(t, rec).Success, "body: %s", rec.Body.String())
@@ -599,7 +599,7 @@ func TestAdminSetEmployeeTier_Success(t *testing.T) {
 
 func TestAdminSetEmployeeTier_InvalidId(t *testing.T) {
 	ctx, rec := newRawCtx(t, http.MethodPost, "/api/admin/employee/x/tier", "{}")
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	AdminSetEmployeeTier(ctx)
 	resp := decodeResp(t, rec)
@@ -611,7 +611,7 @@ func TestAdminSetEmployeeTier_EmployeeNotFound(t *testing.T) {
 	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/999999991/tier",
 		SetEmployeeTierRequest{TierId: 0})
-	idParam(ctx, "id", "999999991")
+	setTestRouteParam(ctx, "id", "999999991")
 	asAdmin(ctx, 1)
 	AdminSetEmployeeTier(ctx)
 	resp := decodeResp(t, rec)
@@ -724,7 +724,7 @@ func TestAdminAssignCustomerToEmployee_Success(t *testing.T) {
 	cust := mkUser(t, nil)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/assign-customer",
 		gin.H{"user_id": cust.Id})
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 1)
 	AdminAssignCustomerToEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -738,7 +738,7 @@ func TestAdminAssignCustomerToEmployee_Success(t *testing.T) {
 
 func TestAdminAssignCustomerToEmployee_InvalidId(t *testing.T) {
 	ctx, rec := newRawCtx(t, http.MethodPost, "/api/admin/employee/x/assign-customer", "{}")
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	AdminAssignCustomerToEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -749,7 +749,7 @@ func TestAdminAssignCustomerToEmployee_InvalidId(t *testing.T) {
 func TestAdminAssignCustomerToEmployee_EmployeeNotFound(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/999999991/assign-customer",
 		gin.H{"user_id": 5})
-	idParam(ctx, "id", "999999991")
+	setTestRouteParam(ctx, "id", "999999991")
 	asAdmin(ctx, 1)
 	AdminAssignCustomerToEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -761,7 +761,7 @@ func TestAdminListEmployeeCustomers_OK(t *testing.T) {
 	requireDB(t)
 	_, emp := mkEmployee(t, nil)
 	ctx, rec := newCtx(t, http.MethodGet, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/customers", nil)
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
 	asAdmin(ctx, 1)
 	AdminListEmployeeCustomers(ctx)
 	require.True(t, decodeResp(t, rec).Success, "body: %s", rec.Body.String())
@@ -769,7 +769,7 @@ func TestAdminListEmployeeCustomers_OK(t *testing.T) {
 
 func TestAdminListEmployeeCustomers_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodGet, "/api/admin/employee/x/customers", nil)
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	AdminListEmployeeCustomers(ctx)
 	resp := decodeResp(t, rec)
@@ -781,8 +781,8 @@ func TestAdminUnassignCustomerFromEmployee_InvalidCustomerId(t *testing.T) {
 	requireDB(t)
 	_, emp := mkEmployee(t, nil)
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/customer/x", nil)
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
-	idParam(ctx, "user_id", "x")
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "user_id", "x")
 	asAdmin(ctx, 1)
 	AdminUnassignCustomerFromEmployee(ctx)
 	resp := decodeResp(t, rec)
@@ -794,8 +794,8 @@ func TestAdminUnassignCustomerFromEmployee_SelfUnassign(t *testing.T) {
 	requireDB(t)
 	u, emp := mkEmployee(t, nil)
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/admin/employee/"+strconv.Itoa(emp.Id)+"/customer/"+strconv.Itoa(u.Id), nil)
-	idParam(ctx, "id", strconv.Itoa(emp.Id))
-	idParam(ctx, "user_id", strconv.Itoa(u.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(emp.Id))
+	setTestRouteParam(ctx, "user_id", strconv.Itoa(u.Id))
 	asAdmin(ctx, 1)
 	AdminUnassignCustomerFromEmployee(ctx)
 	resp := decodeResp(t, rec)

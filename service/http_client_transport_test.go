@@ -33,7 +33,9 @@ func withRelayHTTPTransportSettings(t *testing.T) {
 	common.RelayMaxIdleConns = 500
 	common.RelayMaxIdleConnsPerHost = 100
 	common.RelayIdleConnTimeout = 90
-	common.RelayHTTP2PingIdleTimeout, common.RelayHTTP2PingTimeout = 1, 1
+	// Match the production defaults. A short PING deadline can reap an
+	// otherwise reusable shard while a heavily loaded test process is paused.
+	common.RelayHTTP2PingIdleTimeout, common.RelayHTTP2PingTimeout = 0, 15
 	t.Cleanup(func() {
 		common.RelayMaxIdleConns = prevMaxIdle
 		common.RelayMaxIdleConnsPerHost = prevPerHost
@@ -658,6 +660,7 @@ func TestRelayHTTP2HealthCheck(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			withRelayHTTPTransportSettings(t)
 			common.RelayHTTP2PingIdleTimeout = tc.idleTimeout
+			common.RelayHTTP2PingTimeout = 1
 
 			var connections, pings atomic.Int32
 			peerErrors := make(chan error, 4)

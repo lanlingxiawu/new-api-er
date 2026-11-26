@@ -6,15 +6,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
@@ -60,6 +63,9 @@ type Channel struct {
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
+	// BalanceDetail is the last balance query in channel responses; see
+	// GetBalanceDetail.
+	BalanceDetail *ChannelBalanceDetail `json:"balance_detail,omitempty" gorm:"-"`
 
 	// AccountBalance 渠道账号余额，从 Redis 按需填充，不持久化到 channels 表
 	AccountBalance *ChannelAccountBalance `json:"account_balance,omitempty" gorm:"-"`
@@ -444,9 +450,9 @@ func (channel *Channel) GetAutoBan() bool {
 	return *channel.AutoBan == 1
 }
 
-func (channel *Channel) Save() error {
-	return DB.Save(channel).Error
-}
+// ErrChannelOtherInfoBusy reports a channel whose other_info other writers
+// kept changing through every attempt of UpdateChannelOtherInfo.
+var ErrChannelOtherInfoBusy = errors.New("channel other_info kept changing during the update")
 
 // saveStatusState persists only the fields owned by the channel status flow.
 // Keeping this allowlist here prevents a stale channel snapshot from
@@ -472,6 +478,63 @@ func (channel *Channel) saveStatusStateWith(dailyLimitUpdates map[string]any) er
 		updates[column] = value
 	}
 	return DB.Model(&Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+}
+
+const channelOtherInfoAttempts = 5
+
+// UpdateChannelOtherInfo runs update on the stored channel and writes the
+// other_info it leaves, with the columns update returns, only while the
+// stored other_info is still the one read. When another writer, on any node,
+// changed it in between, the channel is read again and update runs on that,
+// so neither change is lost: update may run more than once and must not wait
+// on the network. It returns nil to write nothing, and written reports a
+// write. Only the returned columns and other_info are written, so a stale
+// read never puts back the key, counters or settings. On SQLite, which serves
+// one node, the channel's key lock also keeps the locked updates of this
+// process out.
+func UpdateChannelOtherInfo(channelID int, update func(channel *Channel) (map[string]any, error)) (written bool, err error) {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channelID)
+		lock.Lock()
+		defer lock.Unlock()
+	}
+	for range channelOtherInfoAttempts {
+		var channel Channel
+		if err := DB.First(&channel, "id = ?", channelID).Error; err != nil {
+			return false, err
+		}
+		read := channel.OtherInfo
+		updates, err := update(&channel)
+		if err != nil || updates == nil {
+			return false, err
+		}
+		updates["other_info"] = channel.OtherInfo
+		query := DB.Model(&Channel{}).Where("id = ?", channelID)
+		if read == "" {
+			query = query.Where("(other_info IS NULL OR other_info = ?)", "")
+		} else {
+			query = query.Where("other_info = ?", read)
+		}
+		result := query.Updates(updates)
+		if result.Error != nil {
+			return false, result.Error
+		}
+		if result.RowsAffected > 0 {
+			return true, nil
+		}
+		// MySQL counts changed rows only: when other_info is still the one
+		// read, the row matched and already held every value written.
+		if common.UsingMainDatabase(common.DatabaseTypeMySQL) && channel.OtherInfo == read {
+			var stored Channel
+			if err := DB.Select("other_info").First(&stored, "id = ?", channelID).Error; err != nil {
+				return false, err
+			}
+			if stored.OtherInfo == read {
+				return true, nil
+			}
+		}
+	}
+	return false, ErrChannelOtherInfoBusy
 }
 
 func GetAllChannels(startIdx int, num int, selectAll bool, idSort bool, sortOptions ...ChannelSortOptions) ([]*Channel, error) {
@@ -620,6 +683,7 @@ func BatchInsertChannels(channels []Channel, creatorUserID ...int) error {
 			invalidateChannelCostCache(channels[i].Id)
 		}
 	}
+	BumpSyncTopic(SyncTopicChannels)
 	return nil
 }
 
@@ -684,6 +748,7 @@ func BatchDeleteChannels(ids []int, creatorUserID ...int) (int64, error) {
 		return 0, err
 	}
 	finalizeChannelDeletionAsync(allNames, ids)
+	BumpSyncTopic(SyncTopicChannels)
 	return deletedCount, nil
 }
 
@@ -742,16 +807,18 @@ func (channel *Channel) Update(creatorUserID ...int) error {
 // UpdateConfiguration commits the channel, its abilities, daily limit and cost
 // configuration together. Cache invalidation happens only after the commit.
 func (channel *Channel) UpdateConfiguration(daily DailyLimitEdit, creatorUserID ...int) error {
-	return channel.updateConfiguration(daily, nil, creatorUserID...)
+	return channel.UpdateConfigurationLocked(daily, nil, nil, creatorUserID...)
 }
 
 // UpdateConfigurationWithAudit reuses the existing row lock and final read.
 // Serialization/redaction runs after commit, outside shared channel locks.
 func (channel *Channel) UpdateConfigurationWithAudit(daily DailyLimitEdit, audit *AuditChanges, creatorUserID ...int) error {
-	return channel.updateConfiguration(daily, audit, creatorUserID...)
+	return channel.UpdateConfigurationLocked(daily, audit, nil, creatorUserID...)
 }
 
-func (channel *Channel) updateConfiguration(daily DailyLimitEdit, audit *AuditChanges, creatorUserID ...int) error {
+// UpdateConfigurationLocked prepares a patch from the current, owner-scoped row.
+// prepare may modify channel, but must not mutate stored or perform network I/O.
+func (channel *Channel) UpdateConfigurationLocked(daily DailyLimitEdit, audit *AuditChanges, prepare func(stored *Channel) error, creatorUserID ...int) error {
 	if err := daily.Validate(); err != nil {
 		return err
 	}
@@ -760,6 +827,11 @@ func (channel *Channel) updateConfiguration(daily DailyLimitEdit, audit *AuditCh
 	var costAudit *AuditChanges
 	if audit != nil && ratio != nil && *ratio >= 0 {
 		costAudit = NewAuditChanges()
+	}
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		lock := sqliteChannelKeyLock(channel.Id)
+		lock.Lock()
+		defer lock.Unlock()
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		owner := 0
@@ -771,9 +843,9 @@ func (channel *Channel) updateConfiguration(daily DailyLimitEdit, audit *AuditCh
 			lockQuery = ChannelsCreatedBy(tx, owner).Where("channels.id = ?", channel.Id)
 		}
 		var locked Channel
-		if audit == nil {
+		if audit == nil && prepare == nil {
 			lockQuery = lockQuery.Select("id")
-		} else {
+		} else if prepare == nil {
 			lockQuery = lockQuery.Select(ChannelAuditColumns)
 		}
 		if err := lockForUpdate(lockQuery).Take(&locked).Error; err != nil {
@@ -786,11 +858,19 @@ func (channel *Channel) updateConfiguration(daily DailyLimitEdit, audit *AuditCh
 			auditBefore = &locked
 		}
 
+		if prepare != nil {
+			if err := prepare(&locked); err != nil {
+				return err
+			}
+		}
+
 		// If this is a multi-key channel, recalculate MultiKeySize based on the current key list to avoid inconsistency after editing keys
 		if channel.ChannelInfo.IsMultiKey {
 			var keyStr string
 			if channel.Key != "" {
 				keyStr = channel.Key
+			} else if audit != nil || prepare != nil {
+				keyStr = locked.Key
 			} else {
 				var existing Channel
 				if err := tx.First(&existing, channel.Id).Error; err != nil {
@@ -816,6 +896,7 @@ func (channel *Channel) updateConfiguration(daily DailyLimitEdit, audit *AuditCh
 			}
 			channel.ChannelInfo.MultiKeySize = len(keys)
 			if channel.ChannelInfo.MultiKeyStatusList != nil {
+				channel.ChannelInfo.MultiKeyStatusList = maps.Clone(channel.ChannelInfo.MultiKeyStatusList)
 				for idx := range channel.ChannelInfo.MultiKeyStatusList {
 					if idx >= channel.ChannelInfo.MultiKeySize {
 						delete(channel.ChannelInfo.MultiKeyStatusList, idx)
@@ -869,6 +950,7 @@ func (channel *Channel) updateConfiguration(daily DailyLimitEdit, audit *AuditCh
 		audit.Add(target, before, after)
 		audit.Merge(costAudit)
 	}
+	BumpSyncTopic(SyncTopicChannels)
 	return nil
 }
 
@@ -1044,6 +1126,67 @@ func CleanupChannelPollingLocks() {
 	})
 }
 
+// sqlitePluginRefreshLocks serialize the credential refreshes of a channel on
+// SQLite, which serves one node: channel id -> chan struct{} of capacity one.
+var sqlitePluginRefreshLocks sync.Map
+
+// WithPluginCredentialRefreshLock serializes token rotation across nodes.
+// The short database operations leave the pool available during provider I/O.
+func WithPluginCredentialRefreshLock(ctx context.Context, channelID int, refresh func() error) error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		value, _ := sqlitePluginRefreshLocks.LoadOrStore(channelID, make(chan struct{}, 1))
+		lock := value.(chan struct{})
+		select {
+		case lock <- struct{}{}:
+		case <-ctx.Done():
+			return ErrPluginRefreshLockTimeout
+		}
+		defer func() { <-lock }()
+		return refresh()
+	}
+	owner, err := GenerateSystemTaskID()
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("plugin-refresh-%d", channelID)
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return errors.New("credential refresh requires a deadline")
+	}
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	// The hook uses the same deadline as lock acquisition. Allow time for the
+	// final compare-and-swap and for small clock differences between nodes.
+	for {
+		if ctx.Err() != nil {
+			return ErrPluginRefreshLockTimeout
+		}
+		acquired, _, err := acquireSystemTaskLockDB(DB.WithContext(ctx), key, owner, owner, common.GetTimestamp(), deadline.Add(time.Minute).Unix())
+		if err != nil {
+			return err
+		}
+		if acquired {
+			defer func() {
+				releaseCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := DB.WithContext(releaseCtx).Where("type = ? AND task_id = ?", key, owner).Delete(&SystemTaskLock{}).Error; err != nil {
+					common.SysError(fmt.Sprintf("release channel %d credential refresh lease: %v", channelID, err))
+				}
+			}()
+			return refresh()
+		}
+		select {
+		case <-ctx.Done():
+			return ErrPluginRefreshLockTimeout
+		case <-ticker.C:
+		}
+	}
+}
+
+// ErrPluginRefreshLockTimeout reports a credential refresh that waited for
+// another refresh of the channel longer than it may.
+var ErrPluginRefreshLockTimeout = errors.New("timed out waiting for another credential refresh of the channel")
+
 func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason string) {
 	keys := channel.GetKeys()
 	if len(keys) == 0 {
@@ -1109,7 +1252,19 @@ func hasEnabledMultiKey(keys []string, statusList map[int]int) bool {
 	return false
 }
 
-func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) bool {
+func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) (changed bool) {
+	// A status set by hand names no key and is never an automatic disable; it
+	// reaches every node within seconds. An automatic change, a disable after a
+	// failure or the re-enable after a test of the key it used, is left to the
+	// periodic channel sync: the keys of busy channels change status often, and
+	// each bump reloads the whole channel cache on every node.
+	bump := usingKey == "" && status != common.ChannelStatusAutoDisabled
+	// Runs after the ability update deferred below.
+	defer func() {
+		if changed && bump {
+			BumpSyncTopic(SyncTopicChannels)
+		}
+	}()
 	// 任何「非每日上限」的状态变更都先清除限额禁用标记，维持不变式
 	// daily_limit_disabled_at > 0 <=> 最近一次禁用来自每日上限。必须放在「目标状态与当前相同」
 	// 的提前返回之前：限额禁用后在途请求报错再写一次 status=3 时，标记不清就会把一个真坏的
@@ -1130,6 +1285,11 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	if common.MemoryCacheEnabled {
 		channelCache, _ := CacheGetChannel(channelId)
 		if channelCache == nil {
+			return false
+		}
+		// A request failure must not replace an admin's manual disable;
+		// otherwise automatic recovery could re-enable the channel later.
+		if status == common.ChannelStatusAutoDisabled && channelCache.Status == common.ChannelStatusManuallyDisabled {
 			return false
 		}
 		if channelCache.ChannelInfo.IsMultiKey {
@@ -1159,26 +1319,33 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			}
 		}
 	}()
-	channel, err := GetChannelById(channelId, true)
-	if err != nil {
-		return false
-	} else {
+	// The status, the key statuses and the status reason are written from the
+	// stored row, keeping what another writer stores in other_info meanwhile.
+	written, err := UpdateChannelOtherInfo(channelId, func(channel *Channel) (map[string]any, error) {
+		shouldUpdateAbilities = false
+		// Check the stored row too, since this node's cache may be stale.
+		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
+			return nil, nil
+		}
+		// The master runs a plugin's scheduled hook when a key is disabled
+		// automatically, so another node's disable reaches it within seconds.
+		if status == common.ChannelStatusAutoDisabled && !common.IsMasterNode && channelPluginHasHook(channel, "scheduled") {
+			bump = true
+		}
 		// A manual channel operation must replace the exhaustion reason even
 		// when the status value is already manually disabled.
 		overridesKeyExhaustion := channel.ChannelInfo.IsMultiKey && usingKey == "" &&
 			status == common.ChannelStatusManuallyDisabled && reason != ChannelStatusReasonAllKeysDisabled &&
 			channel.GetOtherInfo()["status_reason"] == ChannelStatusReasonAllKeysDisabled
 		if channel.Status == status && !overridesKeyExhaustion {
-			return false
+			return nil, nil
 		}
 
 		dailyLimitUpdates := map[string]any{}
 		if channel.ChannelInfo.IsMultiKey {
 			beforeStatus := channel.Status
 			handlerMultiKeyUpdate(channel, usingKey, status, reason)
-			if beforeStatus != channel.Status {
-				shouldUpdateAbilities = true
-			}
+			shouldUpdateAbilities = beforeStatus != channel.Status
 		} else {
 			info := channel.GetOtherInfo()
 			info["status_reason"] = reason
@@ -1198,13 +1365,30 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			channel.DailyLimitPeriodStart = common.GetTimestamp()
 			dailyLimitUpdates["daily_limit_period_start"] = channel.DailyLimitPeriodStart
 		}
-		err = channel.saveStatusStateWith(dailyLimitUpdates)
-		if err != nil {
-			common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channel.Id, status, err))
-			return false
+		updates := dailyLimitUpdates
+		updates["status"] = channel.Status
+		if channel.ChannelInfo.IsMultiKey {
+			updates["channel_info"] = channel.ChannelInfo
 		}
+		return updates, nil
+	})
+	shouldUpdateAbilities = shouldUpdateAbilities && written
+	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, status, err))
 	}
-	return true
+	return written
+}
+
+// channelPluginHasHook reports a task plugin channel whose plugin exports
+// hook. It reads the setting without GetSetting, which clears an invalid
+// stored setting.
+func channelPluginHasHook(ch *Channel, hook string) bool {
+	var setting dto.ChannelSettings
+	if ch.Type != constant.ChannelTypeTaskPlugin || ch.Setting == nil || common.UnmarshalJsonStr(*ch.Setting, &setting) != nil {
+		return false
+	}
+	plugin, ok := jsplugin.DefaultRegistry.Get(setting.TaskPluginKey)
+	return ok && plugin.HasProviderHook(hook)
 }
 
 func EnableChannelByTag(tag string, audit ...*AuditChanges) error {
@@ -1225,6 +1409,7 @@ func EnableChannelByTag(tag string, audit ...*AuditChanges) error {
 		return err
 	}
 	changes.ChannelWrites(before, AuditFields{"status": common.ChannelStatusEnabled})
+	defer BumpSyncTopic(SyncTopicChannels)
 	err = UpdateAbilityStatusByTag(tag, true)
 	return err
 }
@@ -1260,6 +1445,7 @@ func DisableChannelByTag(tag string, audit ...*AuditChanges) error {
 		return err
 	}
 	changes.ChannelWrites(channels[:min(len(channels), 100)], AuditFields{"status": common.ChannelStatusManuallyDisabled})
+	defer BumpSyncTopic(SyncTopicChannels)
 	err = UpdateAbilityStatusByTag(tag, false)
 	return err
 }
@@ -1331,6 +1517,7 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		}
 		changes.ChannelWrites(before, updates)
 	}
+	defer BumpSyncTopic(SyncTopicChannels)
 	if shouldReCreateAbilities {
 		channels, err := GetChannelsByTag(updatedTag, false, false)
 		if err == nil {
@@ -1549,7 +1736,9 @@ func (channel *Channel) GetSetting() dto.ChannelSettings {
 			setting.StreamProtocolValidation = nil
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
 			channel.Setting = nil // 清空设置以避免后续错误
-			_ = channel.Save()    // 保存修改
+			// Only the cleared column is written: the rest of this copy, its key
+			// included, may be older than the stored channel.
+			_ = DB.Model(&Channel{}).Where("id = ?", channel.Id).Update("setting", nil).Error
 		}
 	}
 	return setting
@@ -1571,7 +1760,8 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 		if err != nil {
 			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
 			channel.OtherSettings = "{}" // 清空设置以避免后续错误
-			_ = channel.Save()           // 保存修改
+			// Only the cleared column is written, as in GetSetting.
+			_ = DB.Model(&Channel{}).Where("id = ?", channel.Id).Update("settings", channel.OtherSettings).Error
 		}
 	}
 	if preset := common.GetAdvancedCustomPreset(channel.Type); preset != nil {
@@ -1801,8 +1991,9 @@ func BatchSetChannelTag(ids []int, tag *string) error {
 		return err
 	}
 
-	// update ability status
-	channels, err := GetChannelsByIds(ids)
+	// Read our uncommitted tag changes before rebuilding abilities.
+	var channels []*Channel
+	err = tx.Where("id in (?)", ids).Find(&channels).Error
 	if err != nil {
 		tx.Rollback()
 		return err
@@ -1817,7 +2008,11 @@ func BatchSetChannelTag(ids []int, tag *string) error {
 	}
 
 	// 提交事务
-	return tx.Commit().Error
+	if err = tx.Commit().Error; err != nil {
+		return err
+	}
+	BumpSyncTopic(SyncTopicChannels)
+	return nil
 }
 
 // CountAllChannels returns total channels in DB

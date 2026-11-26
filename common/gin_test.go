@@ -202,12 +202,12 @@ func TestParseFormData(t *testing.T) {
 }
 
 func TestParseMultipartFormData_FallbackToJSON(t *testing.T) {
-	c, _ := newGinCtx("POST", "application/json", "")
+	c, _ := newGinCtx("POST", "application/json", `{"a":9}`)
 	var out struct {
 		A int `json:"a"`
 	}
 	// no boundary -> falls back to JSON unmarshal of the data
-	require.NoError(t, parseMultipartFormData(c, []byte(`{"a":9}`), &out))
+	require.NoError(t, parseMultipartFormData(c, &out))
 	assert.Equal(t, 9, out.A)
 }
 

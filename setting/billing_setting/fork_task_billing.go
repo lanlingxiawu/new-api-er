@@ -51,7 +51,7 @@ func ResolveForkPublicTaskBillingExpr(pluginKey, model, mappedModel string) (str
 	if pluginKey != model_setting.ThirdPartySD2PluginKey {
 		return "", false
 	}
-	expression, ok := ResolveTaskBillingExpr(pluginKey, model, mappedModel)
+	expression, _, ok := ResolveTaskBillingExpr(pluginKey, model, mappedModel)
 	return expression, ok && strings.TrimSpace(expression) != ""
 }
 

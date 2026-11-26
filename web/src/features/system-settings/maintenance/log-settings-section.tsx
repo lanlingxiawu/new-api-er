@@ -46,6 +46,7 @@ import {
   SettingsSwitchContent,
   SettingsSwitchItem,
 } from '../components/settings-form-layout'
+import { useSettingsPageAccess } from '../components/settings-page-access-context'
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
@@ -69,6 +70,9 @@ const logSettingsSchema = z.object({
     user_export_enabled: z.boolean(),
     max_range_days: z.number().int().min(1),
   }),
+  system_task_setting: z.object({
+    retention_days: z.number().int().min(1),
+  }),
 })
 
 type LogSettingsFormValues = z.infer<typeof logSettingsSchema>
@@ -82,10 +86,12 @@ type LogSettingsSectionProps = {
     'data_cleanup_setting.error_log_batch_size'?: number
     'data_cleanup_setting.error_log_batch_timeout_sec'?: number
     'data_cleanup_setting.error_log_auto_continue'?: boolean
+    'system_task_setting.retention_days': number
   }
 }
 
 export function LogSettingsSection(props: LogSettingsSectionProps) {
+  const { canEdit } = useSettingsPageAccess()
   const { t } = useTranslation()
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
@@ -94,6 +100,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   const updateOption = useUpdateOption(undefined, false)
   const recordingTitleId = useId()
   const searchTitleId = useId()
+  const taskHistoryTitleId = useId()
   const formDefaults = useMemo<LogSettingsFormValues>(
     () => ({
       errorLogBatchSize:
@@ -113,6 +120,10 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
           props.defaultValues['log_setting.user_export_enabled'],
         max_range_days: props.defaultValues['log_setting.max_range_days'],
       },
+      system_task_setting: {
+        retention_days:
+          props.defaultValues['system_task_setting.retention_days'],
+      },
     }),
     [props.defaultValues]
   )
@@ -129,6 +140,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
   }, [formDefaults, form])
 
   const onSubmit = async (values: LogSettingsFormValues) => {
+    if (!canEdit) return
     const changes = [
       [
         'errorLogBatchSize',
@@ -172,6 +184,12 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
         values.log_setting.max_range_days,
         baselineRef.current.log_setting.max_range_days,
       ],
+      [
+        'system_task_setting.retention_days',
+        'system_task_setting.retention_days',
+        values.system_task_setting.retention_days,
+        baselineRef.current.system_task_setting.retention_days,
+      ],
     ] as const
     const pending = changes.filter(
       ([, key, value, previous]) =>
@@ -186,7 +204,9 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
       for (const [field, key, value] of pending) {
         await updateOption.mutateAsync({ key, value })
         form.resetField(field, { defaultValue: value })
-        if (
+        if (field === 'system_task_setting.retention_days') {
+          baselineRef.current = { ...baselineRef.current, system_task_setting: { retention_days: Number(value) } }
+        } else if (
           field !== 'log_setting.user_export_enabled' &&
           field !== 'log_setting.max_range_days'
         ) {
@@ -217,7 +237,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
             isSaving={isSubmitting}
           />
           <fieldset
-            disabled={isSubmitting}
+            disabled={!canEdit || isSubmitting}
             className='flex min-w-0 flex-col gap-4'
             data-dirty={Object.keys(dirtyFields).length > 0}
           >
@@ -421,6 +441,43 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                 </SettingsFormGrid>
               </>
             )}
+            <Separator />
+
+            <div
+              role='group'
+              aria-labelledby={taskHistoryTitleId}
+              className='flex min-w-0 flex-col gap-4'
+            >
+              <h4 id={taskHistoryTitleId} className='font-medium'>
+                {t('System task records')}
+              </h4>
+              <SettingsFormGrid>
+                <FormField
+                  control={form.control}
+                  name='system_task_setting.retention_days'
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t('Keep finished tasks for (days)')}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type='number'
+                          min={1}
+                          step={1}
+                          placeholder='30'
+                          {...safeNumberFieldProps(field)}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t(
+                          'Finished system tasks older than this are deleted automatically every day.'
+                        )}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </SettingsFormGrid>
+            </div>
           </fieldset>
         </SettingsForm>
       </Form>

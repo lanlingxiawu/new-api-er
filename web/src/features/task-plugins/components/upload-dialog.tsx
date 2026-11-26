@@ -257,12 +257,12 @@ export function UploadDialog(props: UploadDialogProps) {
       contentClassName='sm:max-w-3xl'
       bodyClassName='space-y-4'
       title={
-        props.initialKey
-          ? t('Upload new plugin version')
-          : t('Upload task plugin')
+        props.initialKey ? t('Upload new plugin version') : t('Upload plugin')
       }
       description={
-        props.initialKey ? `${t('Plugin key')}: ${props.initialKey}` : undefined
+        props.initialKey
+          ? `${t('Plugin key')}: ${props.initialKey}`
+          : t('Upload a JavaScript plugin.')
       }
       footer={
         <>
@@ -292,7 +292,7 @@ export function UploadDialog(props: UploadDialogProps) {
         <AlertTitle>{t('Third-party plugin risk')}</AlertTitle>
         <AlertDescription>
           {t(
-            'Uploading a plugin is an administrator-level trust decision. A plugin can access channel credentials and shape upstream requests. Review its source and diff before activation.'
+            'A plugin can read channel keys and change what is sent upstream. Check its code and changes before activating it.'
           )}
         </AlertDescription>
       </Alert>

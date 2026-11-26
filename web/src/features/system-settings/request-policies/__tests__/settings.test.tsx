@@ -173,6 +173,10 @@ async function renderPolicies(path: string) {
     }),
     createRoute({
       getParentRoute: () => authenticated,
+      path: '/request-processing',
+    }),
+    createRoute({
+      getParentRoute: () => authenticated,
       path: '/system-settings/operations/$section',
       beforeLoad: OperationsRoute.options.beforeLoad as PolicyBeforeLoad,
     }),
@@ -203,9 +207,6 @@ beforeEach(() => {
     AutomaticDisableChannelEnabled: true,
     AutomaticEnableChannelEnabled: true,
     'monitor_setting.auto_test_channel_enabled': true,
-    CheckSensitiveEnabled: true,
-    CheckSensitiveOnPromptEnabled: true,
-    SensitiveWords: 'blocked',
     'channel_affinity_setting.rules': JSON.stringify([
       {
         name: 'Existing session rule',
@@ -267,6 +268,17 @@ afterEach(() => {
 })
 
 describe('request policy settings', () => {
+  it('disables stream protocol changes for a read-only administrator', async () => {
+    useAuthStore.getState().auth.setUser({
+      id: 19, username: 'policy-reader', role: 10,
+      permissions: { admin_permissions: { 'system_settings.request-policies.filtering': { view: true, edit: false } } },
+    })
+    await renderPolicies('/system-settings/request-policies/filtering')
+    const toggle = await screen.findByRole('switch', { name: 'Stream protocol strict validation' })
+    expect(toggle).toBeDisabled()
+    await userEvent.click(toggle)
+    expect(api.put).not.toHaveBeenCalled()
+  })
   it('only expands the legacy Claude value after an explicit choice', async () => {
     settings['claude_stream_validation_setting.enabled'] = false
     settings['stream_protocol_validation_setting.enabled'] = 'null'
@@ -330,7 +342,6 @@ describe('request policy settings', () => {
   it.each([
     ['retry', 'Save Changes'],
     ['health', 'Save Changes'],
-    ['filtering', 'Save'],
     ['affinity', 'Save Changes'],
   ])(
     'opening %s and saving unchanged values does not write options',
@@ -373,42 +384,6 @@ describe('request policy settings', () => {
       )
     }
   )
-
-  it('turning filtering off preserves the prompt switch and keyword list', async () => {
-    await renderPolicies('/system-settings/request-policies/filtering')
-    await userEvent.click(
-      await screen.findByRole('switch', { name: 'Enable filtering' })
-    )
-    const prompt = screen.getByRole('switch', { name: 'Inspect user prompts' })
-    expect(prompt).toBeDisabled()
-    expect(prompt).toBeChecked()
-    expect(
-      screen.getByRole('textbox', { name: 'Blocked keywords' })
-    ).toHaveValue('blocked')
-    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
-    await waitFor(() =>
-      expect(api.patch).toHaveBeenCalledExactlyOnceWith(
-        '/api/option/request_policy',
-        {
-          options: { CheckSensitiveEnabled: 'false' },
-          scope: 'request-policies.filtering',
-        }
-      )
-    )
-  })
-
-  it('refreshing another policy keeps unsaved filter text', async () => {
-    await renderPolicies('/system-settings/request-policies/filtering')
-    const keywords = await screen.findByRole('textbox', {
-      name: 'Blocked keywords',
-    })
-    fireEvent.change(keywords, { target: { value: 'unsaved' } })
-    settings.RetryTimes = 5
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ['system-options'] })
-    })
-    expect(keywords).toHaveValue('unsaved')
-  })
 
   it('invalid retry status ranges show validation and do not write options', async () => {
     await renderPolicies('/system-settings/request-policies/retry')
@@ -494,8 +469,20 @@ describe('request policy settings', () => {
   })
 
   it.each([
+    '/system-settings/security/sensitive-words',
+  ])(
+    '%s opens request processing, where sensitive words live now',
+    async (path) => {
+      const router = await renderPolicies(path)
+      await waitFor(() =>
+        expect(router.state.location.pathname).toBe('/request-processing')
+      )
+    }
+  )
+
+  it.each([
     ['/system-settings/models/channel-affinity', 'routing'],
-    ['/system-settings/security/sensitive-words', 'filtering'],
+    ['/system-settings/models/routing-reliability', 'routing'],
     ['/system-settings/operations/monitoring', 'health'],
     ['/system-settings/request-policies/', 'routing'],
     ['/system-settings/request-policies/unknown', 'routing'],

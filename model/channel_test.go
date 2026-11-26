@@ -580,7 +580,7 @@ func TestChannel_Save(t *testing.T) {
 	requireDB(t)
 	ch := mkChannel(t, func(c *Channel) { c.Name = "sv0" })
 	ch.Name = "sv1"
-	require.NoError(t, ch.Save())
+	require.NoError(t, ch.Update())
 	got, err := GetChannelById(ch.Id, true)
 	require.NoError(t, err)
 	assert.Equal(t, "sv1", got.Name)

@@ -499,8 +499,12 @@ func persistOptionsTx(values map[string]string, audit ...*AuditChanges) error {
 		}
 		return nil
 	})
-	if err == nil && receipt != nil {
+	if err != nil {
+		return err
+	}
+	BumpSyncTopic(SyncTopicOptions)
+	if receipt != nil {
 		audit[0].Merge(receipt)
 	}
-	return err
+	return nil
 }

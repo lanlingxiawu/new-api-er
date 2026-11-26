@@ -80,6 +80,10 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	}
 	appendTaskLogInfo(task, other)
 	attachQuotaSaturation(c, info, other)
+	if len(info.RequestPluginSteps) > 0 {
+		other.SetAdmin("request_plugins", info.RequestPluginSteps)
+	}
+	appendRequestPluginRecord(info, other)
 	upstreamBase := taskSubmitUpstreamBase(c, info)
 	EnqueueConsumeLogWithCost(c, info, model.RecordConsumeLogParams{
 		ChannelId: info.ChannelId,

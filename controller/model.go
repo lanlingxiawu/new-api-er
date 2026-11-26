@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,8 +97,8 @@ func init() {
 	for i := 1; i <= constant.ChannelTypeDummy; i++ {
 		apiType, success := common.ChannelType2APIType(i)
 		if !success || apiType == constant.APITypeAIProxyLibrary {
-			if plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(i); ok {
-				channelId2Models[i] = append([]string(nil), plugin.Meta.Models...)
+			if models := channelTypePluginModels(i); len(models) > 0 {
+				channelId2Models[i] = models
 			}
 			continue
 		}
@@ -108,8 +109,8 @@ func init() {
 		adaptor.Init(meta)
 		channelId2Models[i] = adaptor.GetModelList()
 		if len(channelId2Models[i]) == 0 {
-			if plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(i); ok {
-				channelId2Models[i] = append([]string(nil), plugin.Meta.Models...)
+			if models := channelTypePluginModels(i); len(models) > 0 {
+				channelId2Models[i] = models
 			}
 		}
 	}
@@ -120,6 +121,20 @@ func init() {
 	for _, aiModel := range openAIModels {
 		openAIModelsMap[aiModel.Id] = aiModel
 	}
+}
+
+// channelTypePluginModels lists the models of every plugin declaring a
+// built-in channel type, each once, in plugin key order.
+func channelTypePluginModels(channelType int) []string {
+	var models []string
+	for _, plugin := range jsplugin.DefaultRegistry.PluginsByChannelType(channelType) {
+		for _, name := range plugin.Meta.Models {
+			if !slices.Contains(models, name) {
+				models = append(models, name)
+			}
+		}
+	}
+	return models
 }
 
 func channelOwnerName(channelType int) string {
@@ -343,17 +358,17 @@ func DashboardListModels(c *gin.Context) {
 		modelsByChannel[channelType] = append([]string(nil), models...)
 	}
 	for channelType := 1; channelType <= constant.ChannelTypeDummy; channelType++ {
-		plugin, ok := jsplugin.DefaultRegistry.GetByChannelType(channelType)
-		if !ok {
+		models := channelTypePluginModels(channelType)
+		if len(models) == 0 {
 			continue
 		}
 		// 插件与内置适配器共用渠道类型时（如 xAI 对话 + 视频插件）两份模型都要保留；
 		// ThirdPartySD2 只承载视频任务，其内置映射的 OpenAI 模型不适用。
 		if channelType == constant.ChannelTypeThirdPartySD2 {
-			modelsByChannel[channelType] = append([]string(nil), plugin.Meta.Models...)
+			modelsByChannel[channelType] = append([]string(nil), models...)
 			continue
 		}
-		modelsByChannel[channelType] = lo.Uniq(append(modelsByChannel[channelType], plugin.Meta.Models...))
+		modelsByChannel[channelType] = lo.Uniq(append(modelsByChannel[channelType], models...))
 	}
 	c.JSON(200, gin.H{
 		"success": true,

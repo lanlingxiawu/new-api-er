@@ -201,7 +201,7 @@ func TestAdminUpdateSubscriptionPlan_Success(t *testing.T) {
 	body.Plan.Title = "updated"
 	body.Plan.PriceAmount = 5
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/subscription/plans/"+strconv.Itoa(p.Id), body)
-	idParam(ctx, "id", strconv.Itoa(p.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(p.Id))
 	asAdmin(ctx, 1)
 	AdminUpdateSubscriptionPlan(ctx)
 	require.True(t, decodeResp(t, rec).Success, "body: %s", rec.Body.String())
@@ -212,7 +212,7 @@ func TestAdminUpdateSubscriptionPlan_InvalidId(t *testing.T) {
 	body := AdminUpsertSubscriptionPlanRequest{}
 	body.Plan.Title = "x"
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/subscription/plans/0", body)
-	idParam(ctx, "id", "0")
+	setTestRouteParam(ctx, "id", "0")
 	asAdmin(ctx, 1)
 	AdminUpdateSubscriptionPlan(ctx)
 	resp := decodeResp(t, rec)
@@ -227,7 +227,7 @@ func TestAdminUpdateSubscriptionPlanStatus_Success(t *testing.T) {
 	enabled := false
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/subscription/plans/"+strconv.Itoa(p.Id)+"/status",
 		AdminUpdateSubscriptionPlanStatusRequest{Enabled: &enabled})
-	idParam(ctx, "id", strconv.Itoa(p.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(p.Id))
 	asAdmin(ctx, 1)
 	AdminUpdateSubscriptionPlanStatus(ctx)
 	require.True(t, decodeResp(t, rec).Success)
@@ -237,7 +237,7 @@ func TestAdminUpdateSubscriptionPlanStatus_MissingEnabled(t *testing.T) {
 	withPaymentComplianceConfirmed(t)
 	ctx, rec := newCtx(t, http.MethodPut, "/api/admin/subscription/plans/1/status",
 		AdminUpdateSubscriptionPlanStatusRequest{})
-	idParam(ctx, "id", "1")
+	setTestRouteParam(ctx, "id", "1")
 	asAdmin(ctx, 1)
 	AdminUpdateSubscriptionPlanStatus(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -269,7 +269,7 @@ func TestAdminListUserSubscriptions_OK(t *testing.T) {
 	requireDB(t)
 	u := mkUser(t, nil)
 	ctx, rec := newCtx(t, http.MethodGet, "/api/admin/subscription/user/"+strconv.Itoa(u.Id), nil)
-	idParam(ctx, "id", strconv.Itoa(u.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(u.Id))
 	asAdmin(ctx, 1)
 	AdminListUserSubscriptions(ctx)
 	require.True(t, decodeResp(t, rec).Success)
@@ -277,7 +277,7 @@ func TestAdminListUserSubscriptions_OK(t *testing.T) {
 
 func TestAdminListUserSubscriptions_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodGet, "/api/admin/subscription/user/0", nil)
-	idParam(ctx, "id", "0")
+	setTestRouteParam(ctx, "id", "0")
 	asAdmin(ctx, 1)
 	AdminListUserSubscriptions(ctx)
 	resp := decodeResp(t, rec)
@@ -289,7 +289,7 @@ func TestAdminCreateUserSubscription_BadParam(t *testing.T) {
 	withPaymentComplianceConfirmed(t)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/subscription/user/5",
 		AdminCreateUserSubscriptionRequest{PlanId: 0})
-	idParam(ctx, "id", "5")
+	setTestRouteParam(ctx, "id", "5")
 	asAdmin(ctx, 1)
 	AdminCreateUserSubscription(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -298,7 +298,7 @@ func TestAdminCreateUserSubscription_BadParam(t *testing.T) {
 func TestAdminResetUserSubscriptionsByPlan_BadParam(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/subscription/user/5/reset",
 		AdminResetSubscriptionRequest{PlanId: 0})
-	idParam(ctx, "id", "5")
+	setTestRouteParam(ctx, "id", "5")
 	asAdmin(ctx, 1)
 	AdminResetUserSubscriptionsByPlan(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -307,7 +307,7 @@ func TestAdminResetUserSubscriptionsByPlan_BadParam(t *testing.T) {
 func TestAdminResetPlanSubscriptions_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/subscription/plans/0/reset",
 		AdminResetSubscriptionRequest{PlanId: 1})
-	idParam(ctx, "id", "0")
+	setTestRouteParam(ctx, "id", "0")
 	asAdmin(ctx, 1)
 	AdminResetPlanSubscriptions(ctx)
 	resp := decodeResp(t, rec)
@@ -317,7 +317,7 @@ func TestAdminResetPlanSubscriptions_InvalidId(t *testing.T) {
 
 func TestAdminInvalidateUserSubscription_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/subscription/invalidate/0", nil)
-	idParam(ctx, "id", "0")
+	setTestRouteParam(ctx, "id", "0")
 	asAdmin(ctx, 1)
 	AdminInvalidateUserSubscription(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -325,7 +325,7 @@ func TestAdminInvalidateUserSubscription_InvalidId(t *testing.T) {
 
 func TestAdminDeleteUserSubscription_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/admin/subscription/0", nil)
-	idParam(ctx, "id", "0")
+	setTestRouteParam(ctx, "id", "0")
 	asAdmin(ctx, 1)
 	AdminDeleteUserSubscription(ctx)
 	require.False(t, decodeResp(t, rec).Success)

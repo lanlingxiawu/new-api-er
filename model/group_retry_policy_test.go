@@ -51,7 +51,7 @@ func TestGroupRetryPolicyDatabaseMatrix(t *testing.T) {
 			common.SetMainDatabaseType(common.DatabaseType(dialect))
 			initCol()
 			t.Cleanup(func() {
-				require.NoError(t, db.Migrator().DropTable(&Option{}))
+				require.NoError(t, db.Migrator().DropTable(&Option{}, &SystemTask{}))
 				require.NoError(t, sqlDB.Close())
 				DB = previousDB
 				common.SetMainDatabaseType(previousType)
@@ -63,10 +63,13 @@ func TestGroupRetryPolicyDatabaseMatrix(t *testing.T) {
 				operation_setting.ReplaceGroupRetryStatusSetting(oldStatus)
 				operation_setting.ReplaceGroupRetryGuardSetting(oldGuard)
 			})
-			require.NoError(t, db.AutoMigrate(&Option{}))
+			require.NoError(t, db.AutoMigrate(&Option{}, &SystemTask{}))
 			applied, err := SaveGroupRetryPolicy(`{"default":2}`, map[string]string{"enabled": "true", "rules": `{"default":"429"}`})
 			require.NoError(t, err)
 			require.True(t, applied)
+			var published int64
+			require.NoError(t, db.Model(&SystemTask{}).Where("type = ?", SyncTaskType(SyncTopicOptions)).Count(&published).Error)
+			require.EqualValues(t, 1, published)
 			for _, key := range []string{"GroupRetryTimes", "group_retry_status_setting.enabled", "group_retry_status_setting.rules"} {
 				value, exists := optionRowValue(t, db, key)
 				require.True(t, exists)
@@ -96,6 +99,8 @@ func TestGroupRetryPolicyDatabaseMatrix(t *testing.T) {
 			require.ErrorIs(t, err, failure)
 			require.False(t, applied)
 			require.NoError(t, db.Callback().Update().Remove("test:retry_rollback"))
+			require.NoError(t, db.Model(&SystemTask{}).Where("type = ?", SyncTaskType(SyncTopicOptions)).Count(&published).Error)
+			require.EqualValues(t, 1, published, "rolled-back updates publish no option revision")
 			value, _ := optionRowValue(t, db, "GroupRetryTimes")
 			require.Equal(t, `{"default":2}`, value)
 			value, _ = optionRowValue(t, db, "group_retry_status_setting.rules")

@@ -155,6 +155,7 @@ func TestListChannelVeridropDetectionTargets(t *testing.T) {
 	ListChannelVeridropDetectionTargets(ctx)
 	resp = decodeResp(t, rec)
 	require.True(t, resp.Success)
+	data = service.VeridropDetectionTargets{}
 	require.NoError(t, common.Unmarshal(resp.Data, &data))
 	require.Contains(t, data.Items, service.VeridropDetectionTarget{
 		ChannelID:       disabledChannelID,

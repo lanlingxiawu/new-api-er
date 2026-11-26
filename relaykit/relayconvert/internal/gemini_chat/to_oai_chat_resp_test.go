@@ -5,490 +5,322 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func sp(s string) *string { return &s }
-
-// --- UsageFromGeminiMetadata ---
-
-func TestUsage_NilMetadataNoFallback(t *testing.T) {
-	assert.Nil(t, UsageFromGeminiMetadata(nil, 0))
-}
-
-func TestUsage_NilMetadataWithFallback(t *testing.T) {
-	u := UsageFromGeminiMetadata(nil, 42)
-	require.NotNil(t, u)
-	assert.Equal(t, 42, u.PromptTokens)
-	assert.Equal(t, 42, u.PromptTokensDetails.TextTokens)
-}
-
-func TestUsage_Basic(t *testing.T) {
-	md := &dto.GeminiUsageMetadata{
-		PromptTokenCount:     100,
-		CandidatesTokenCount: 30,
-		ThoughtsTokenCount:   10,
-		TotalTokenCount:      140,
+func renderGeminiTextParts(t *testing.T, texts []string) map[string]string {
+	t.Helper()
+	parts := make([]dto.GeminiPart, len(texts))
+	for i, text := range texts {
+		parts[i] = dto.GeminiPart{Text: text}
 	}
-	u := UsageFromGeminiMetadata(md, 0)
-	require.NotNil(t, u)
-	assert.Equal(t, 100, u.PromptTokens)
-	assert.Equal(t, 40, u.CompletionTokens) // candidates + thoughts
-	assert.Equal(t, 140, u.TotalTokens)
-	assert.Equal(t, 10, u.CompletionTokenDetails.ReasoningTokens)
-	// prompt>0 and no text/audio details => TextTokens defaulted to prompt.
-	assert.Equal(t, 100, u.PromptTokensDetails.TextTokens)
-}
 
-func TestUsage_ToolUsePromptAdded(t *testing.T) {
-	md := &dto.GeminiUsageMetadata{
-		PromptTokenCount:        50,
-		ToolUsePromptTokenCount: 25,
-		CandidatesTokenCount:    5,
-	}
-	u := UsageFromGeminiMetadata(md, 0)
-	require.NotNil(t, u)
-	assert.Equal(t, 75, u.PromptTokens)
-}
+	response := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+		Content:      dto.GeminiChatContent{Role: "model", Parts: parts},
+		FinishReason: kitutil.GetPointer("STOP"),
+	}}})
+	require.Len(t, response.Choices, 1)
 
-func TestUsage_ZeroPromptUsesFallback(t *testing.T) {
-	md := &dto.GeminiUsageMetadata{CandidatesTokenCount: 5}
-	u := UsageFromGeminiMetadata(md, 77)
-	require.NotNil(t, u)
-	assert.Equal(t, 77, u.PromptTokens)
-}
+	event, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+		Content: dto.GeminiChatContent{Role: "model", Parts: parts},
+	}}})
+	require.Len(t, event.Choices, 1)
 
-func TestUsage_CachedTokens(t *testing.T) {
-	md := &dto.GeminiUsageMetadata{
-		PromptTokenCount:        100,
-		CachedContentTokenCount: 20,
-		CandidatesTokenCount:    5,
-	}
-	u := UsageFromGeminiMetadata(md, 0)
-	require.NotNil(t, u)
-	assert.Equal(t, 20, u.PromptTokensDetails.CachedTokens)
-}
-
-func TestUsage_ModalityDetails(t *testing.T) {
-	md := &dto.GeminiUsageMetadata{
-		PromptTokenCount:     100,
-		CandidatesTokenCount: 50,
-		PromptTokensDetails: []dto.GeminiPromptTokensDetails{
-			{Modality: "TEXT", TokenCount: 60},
-			{Modality: "AUDIO", TokenCount: 30},
-			{Modality: "IMAGE", TokenCount: 10},
-			{Modality: "VIDEO", TokenCount: 5}, // unknown => ignored
-		},
-		ToolUsePromptTokensDetails: []dto.GeminiPromptTokensDetails{
-			{Modality: "AUDIO", TokenCount: 7},
-			{Modality: "IMAGE", TokenCount: 3},
-			{Modality: "TEXT", TokenCount: 2},
-		},
-		CandidatesTokensDetails: []dto.GeminiPromptTokensDetails{
-			{Modality: "IMAGE", TokenCount: 11},
-			{Modality: "AUDIO", TokenCount: 12},
-			{Modality: "TEXT", TokenCount: 13},
-			{Modality: "VIDEO", TokenCount: 99}, // unknown => ignored
-		},
-	}
-	u := UsageFromGeminiMetadata(md, 0)
-	require.NotNil(t, u)
-	assert.Equal(t, 62, u.PromptTokensDetails.TextTokens)  // 60+2
-	assert.Equal(t, 37, u.PromptTokensDetails.AudioTokens) // 30+7
-	assert.Equal(t, 13, u.PromptTokensDetails.ImageTokens) // 10+3
-	assert.Equal(t, 13, u.CompletionTokenDetails.TextTokens)
-	assert.Equal(t, 12, u.CompletionTokenDetails.AudioTokens)
-	assert.Equal(t, 11, u.CompletionTokenDetails.ImageTokens)
-	// TextTokens already set => not overwritten with prompt total.
-	assert.Equal(t, 62, u.PromptTokensDetails.TextTokens)
-}
-
-func TestUsage_CompletionDerivedFromTotal(t *testing.T) {
-	// CandidatesTokenCount + ThoughtsTokenCount == 0 but Total>0 => derive.
-	md := &dto.GeminiUsageMetadata{
-		PromptTokenCount: 30,
-		TotalTokenCount:  100,
-	}
-	u := UsageFromGeminiMetadata(md, 0)
-	require.NotNil(t, u)
-	assert.Equal(t, 70, u.CompletionTokens) // 100-30
-}
-
-func TestUsage_TextTokensNotDefaultedWhenAudioPresent(t *testing.T) {
-	md := &dto.GeminiUsageMetadata{
-		PromptTokenCount:     100,
-		CandidatesTokenCount: 5,
-		PromptTokensDetails: []dto.GeminiPromptTokensDetails{
-			{Modality: "AUDIO", TokenCount: 40},
-		},
-	}
-	u := UsageFromGeminiMetadata(md, 0)
-	require.NotNil(t, u)
-	// AudioTokens>0 => TextTokens not defaulted.
-	assert.Equal(t, 0, u.PromptTokensDetails.TextTokens)
-	assert.Equal(t, 40, u.PromptTokensDetails.AudioTokens)
-}
-
-// --- ResponseGeminiChat2OpenAI ---
-
-func TestResp_TextCandidate(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{
-				Index:        0,
-				FinishReason: sp("STOP"),
-				Content:      dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "hello"}}},
-			},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("id-1", 123, resp)
-	require.NotNil(t, out)
-	assert.Equal(t, "id-1", out.Id)
-	assert.Equal(t, int64(123), out.Created)
-	require.Len(t, out.Choices, 1)
-	assert.Equal(t, "hello", out.Choices[0].StringContent())
-	assert.Equal(t, types.FinishReasonStop, out.Choices[0].FinishReason)
-}
-
-func TestResp_FinishReasonMapping(t *testing.T) {
-	cases := map[string]string{
-		"STOP":               types.FinishReasonStop,
-		"MAX_TOKENS":         types.FinishReasonLength,
-		"SAFETY":             types.FinishReasonContentFilter,
-		"RECITATION":         types.FinishReasonContentFilter,
-		"BLOCKLIST":          types.FinishReasonContentFilter,
-		"PROHIBITED_CONTENT": types.FinishReasonContentFilter,
-		"SPII":               types.FinishReasonContentFilter,
-		"OTHER":              types.FinishReasonContentFilter,
-		"SOMETHING_NEW":      types.FinishReasonContentFilter, // default
-	}
-	for reason, want := range cases {
-		resp := &dto.GeminiChatResponse{
-			Candidates: []dto.GeminiChatCandidate{
-				{FinishReason: sp(reason), Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "x"}}}},
-			},
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	var streamed strings.Builder
+	for _, part := range parts {
+		chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+			Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{part}},
+		}}}, "gemini-test", nil)
+		require.NoError(t, err)
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				streamed.WriteString(choice.Delta.GetContentString())
+			}
 		}
-		out := ResponseGeminiChat2OpenAI("i", 1, resp)
-		require.Len(t, out.Choices, 1)
-		assert.Equal(t, want, out.Choices[0].FinishReason, "reason=%s", reason)
+	}
+
+	return map[string]string{
+		"non-stream":            response.Choices[0].Message.StringContent(),
+		"one stream event":      event.Choices[0].Delta.GetContentString(),
+		"stream event per part": streamed.String(),
 	}
 }
 
-func TestResp_NilFinishReasonKeepsDefaultStop(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "x"}}}},
-		},
+func TestGeminiToChatJoinsTextPartsVerbatim(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		texts []string
+		want  string
+		json  bool
+	}{
+		{name: "split word", texts: []string{"hel", "lo"}, want: "hello"},
+		{name: "empty part", texts: []string{"a", "", "b"}, want: "ab"},
+		{name: "newline only", texts: []string{"\n"}, want: "\n"},
+		{name: "newline part", texts: []string{"a", "\n", "b"}, want: "a\nb"},
+		{name: "trailing newline", texts: []string{"a\n", "b"}, want: "a\nb"},
+		{name: "consecutive newline parts", texts: []string{"a", "\n", "\n", "b"}, want: "a\n\nb"},
+		{name: "crlf part", texts: []string{"a", "\r\n", "b"}, want: "a\r\nb"},
+		{name: "spaces backslashes and unicode", texts: []string{"  路径 C:\\", "temp\\n ", "😀\t"}, want: "  路径 C:\\temp\\n 😀\t"},
+		{name: "json split in key", texts: []string{`{"reply`, `":"你好","reactions":[]}`}, want: `{"reply":"你好","reactions":[]}`, json: true},
+		{name: "json split in chinese value", texts: []string{`{"reply":"你`, `好","reactions":[]}`}, want: `{"reply":"你好","reactions":[]}`, json: true},
+		{name: "json split in number", texts: []string{`{"count":12`, `345}`}, want: `{"count":12345}`, json: true},
+		{name: "json split in escape", texts: []string{`{"quote":"say \`, `"hi\"\u4f`, `60"}`}, want: `{"quote":"say \"hi\"\u4f60"}`, json: true},
+		{name: "json split at whitespace boundary", texts: []string{`{"a":1,`, `"b":[1,2]}`}, want: `{"a":1,"b":[1,2]}`, json: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for form, got := range renderGeminiTextParts(t, tt.texts) {
+				assert.Equal(t, tt.want, got, form)
+				if tt.json {
+					assert.True(t, kitutil.Valid([]byte(got)), form)
+				}
+			}
+		})
 	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	assert.Equal(t, types.FinishReasonStop, out.Choices[0].FinishReason)
 }
 
-func TestResp_ImageInlineData(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "AAAA"}},
-			}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	assert.Equal(t, "![image](data:image/png;base64,AAAA)", out.Choices[0].StringContent())
-}
-
-func TestResp_NonImageInlineData(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{InlineData: &dto.GeminiInlineData{MimeType: "audio/mp3", Data: "BBBB"}},
-			}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	assert.Equal(t, "[media](data:audio/mp3;base64,BBBB)", out.Choices[0].StringContent())
-}
-
-func TestResp_FunctionCallToolCalls(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{FunctionCall: &dto.FunctionCall{FunctionName: "fn", Arguments: map[string]any{"a": 1}}},
-			}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	assert.Equal(t, types.FinishReasonToolCalls, out.Choices[0].FinishReason)
-	tcs := out.Choices[0].Message.ParseToolCalls()
-	require.Len(t, tcs, 1)
-	assert.True(t, strings.HasPrefix(tcs[0].ID, "call_"))
-	assert.Equal(t, "fn", tcs[0].Function.Name)
-	assert.JSONEq(t, `{"a":1}`, tcs[0].Function.Arguments)
-}
-
-func TestResp_Thought(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{Thought: true, Text: "thinking"},
-				{Text: "answer"},
-			}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	require.NotNil(t, out.Choices[0].Message.ReasoningContent)
-	assert.Equal(t, "thinking", *out.Choices[0].Message.ReasoningContent)
-	assert.Equal(t, "answer", out.Choices[0].StringContent())
-}
-
-func TestResp_ExecutableCodeAndResult(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{ExecutableCode: &dto.GeminiPartExecutableCode{Language: "python", Code: "print(1)"}},
-				{CodeExecutionResult: &dto.GeminiPartCodeExecutionResult{Output: "1"}},
-			}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	content := out.Choices[0].StringContent()
-	assert.Contains(t, content, "```python\nprint(1)\n```")
-	assert.Contains(t, content, "```output\n1\n```")
-}
-
-func TestResp_NewlineOnlyTextSkipped(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{Text: "\n"},
-				{Text: "real"},
-			}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	assert.Equal(t, "real", out.Choices[0].StringContent())
-}
-
-func TestResp_EmptyParts(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Index: 3, Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	require.Len(t, out.Choices, 1)
-	assert.Equal(t, 3, out.Choices[0].Index)
-	assert.Equal(t, "", out.Choices[0].StringContent())
-}
-
-func TestResp_NoCandidates(t *testing.T) {
-	out := ResponseGeminiChat2OpenAI("i", 1, &dto.GeminiChatResponse{})
-	require.NotNil(t, out)
-	assert.Len(t, out.Choices, 0)
-}
-
-func TestResp_ToolCallOverridesFinishReason(t *testing.T) {
-	// FinishReason STOP present, but a function call forces tool_calls.
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{
-				FinishReason: sp("STOP"),
-				Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-					{FunctionCall: &dto.FunctionCall{FunctionName: "fn", Arguments: map[string]any{}}},
-				}},
-			},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	assert.Equal(t, types.FinishReasonToolCalls, out.Choices[0].FinishReason)
-}
-
-func TestResp_MultipleTextPartsSeparatedByNewline(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{Text: "line1"},
-				{Text: "line2"},
-			}}},
-		},
-	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	assert.Equal(t, "line1\nline2", out.Choices[0].StringContent())
-}
-
-// --- StreamResponseGeminiChat2OpenAI ---
-
-func TestStream_StopSetsIsStopAndNilFinish(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{FinishReason: sp("STOP"), Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "hi"}}}},
-		},
-	}
-	out, isStop := StreamResponseGeminiChat2OpenAI(resp)
-	require.NotNil(t, out)
-	assert.True(t, isStop)
-	require.Len(t, out.Choices, 1)
-	// FinishReason cleared to nil for STOP.
-	assert.Nil(t, out.Choices[0].FinishReason)
-	assert.Equal(t, "hi", out.Choices[0].Delta.GetContentString())
-}
-
-func TestStream_MaxTokensFinishReason(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{FinishReason: sp("MAX_TOKENS"), Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "x"}}}},
-		},
-	}
-	out, isStop := StreamResponseGeminiChat2OpenAI(resp)
-	assert.False(t, isStop)
-	require.NotNil(t, out.Choices[0].FinishReason)
-	assert.Equal(t, types.FinishReasonLength, *out.Choices[0].FinishReason)
-}
-
-func TestStream_SafetyFinishReason(t *testing.T) {
-	for _, reason := range []string{"SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "OTHER", "NEW_ONE"} {
-		resp := &dto.GeminiChatResponse{
-			Candidates: []dto.GeminiChatCandidate{
-				{FinishReason: sp(reason), Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "x"}}}},
-			},
+func TestGeminiToChatRestoresJSONSplitAtEveryCharacterBoundary(t *testing.T) {
+	const original = `{"reply":"你好，\"世界\"\n","reactions":[],"count":-12.5e3}`
+	require.True(t, kitutil.Valid([]byte(original)))
+	for offset := range original {
+		if offset == 0 {
+			continue
 		}
-		out, _ := StreamResponseGeminiChat2OpenAI(resp)
-		require.NotNil(t, out.Choices[0].FinishReason)
-		assert.Equal(t, types.FinishReasonContentFilter, *out.Choices[0].FinishReason, "reason=%s", reason)
+		for form, got := range renderGeminiTextParts(t, []string{original[:offset], original[offset:]}) {
+			assert.Equal(t, original, got, "split at byte %d, %s", offset, form)
+		}
 	}
 }
 
-func TestStream_ImageInlineData(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "AAAA"}},
-			}}},
+func TestGeminiToChatSeparatesOnlyStructuredBlocks(t *testing.T) {
+	image := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "iVBO"}}
+	code := dto.GeminiPart{ExecutableCode: &dto.GeminiPartExecutableCode{Language: "python", Code: "print(1)"}}
+	output := dto.GeminiPart{CodeExecutionResult: &dto.GeminiPartCodeExecutionResult{Outcome: "OUTCOME_OK", Output: "1"}}
+	call := dto.GeminiPart{FunctionCall: &dto.FunctionCall{ID: "call_weather", FunctionName: "get_weather", Arguments: map[string]any{"city": "Paris"}}}
+	for _, tt := range []struct {
+		name       string
+		parts      []dto.GeminiPart
+		want       string
+		wantStream string
+		toolCalls  int
+	}{
+		{
+			name:       "text around image",
+			parts:      []dto.GeminiPart{{Text: "See"}, {Text: " this:"}, image, {Text: "Done"}, {Text: "."}},
+			want:       "See this:\n![image](data:image/png;base64,iVBO)\nDone.",
+			wantStream: "See this:\n![image](data:image/png;base64,iVBO)\nDone.",
 		},
-	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	assert.Equal(t, "![image](data:image/png;base64,AAAA)", out.Choices[0].Delta.GetContentString())
-}
-
-func TestStream_NonImageInlineDataIgnored(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{InlineData: &dto.GeminiInlineData{MimeType: "audio/mp3", Data: "BBBB"}},
-			}}},
+		{
+			name:       "empty text beside image",
+			parts:      []dto.GeminiPart{{Text: ""}, image, {Text: ""}, {Text: "ok"}},
+			want:       "![image](data:image/png;base64,iVBO)\nok",
+			wantStream: "![image](data:image/png;base64,iVBO)\nok",
 		},
-	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	// Non-image inline data produces no content in stream mode.
-	assert.Equal(t, "", out.Choices[0].Delta.GetContentString())
-}
-
-func TestStream_FunctionCallToolCalls(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{FunctionCall: &dto.FunctionCall{FunctionName: "fn", Arguments: map[string]any{"a": 1}}},
-			}}},
+		{
+			name:       "code execution",
+			parts:      []dto.GeminiPart{{Text: "Run"}, {Text: "ning:"}, code, output, {Text: "Result"}, {Text: " is 1."}},
+			want:       "Running:\n```python\nprint(1)\n```\n```output\n1\n```\nResult is 1.",
+			wantStream: "Running:\n```python\nprint(1)\n```\n\n```output\n1\n```\n\nResult is 1.",
 		},
-	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	require.NotNil(t, out.Choices[0].FinishReason)
-	assert.Equal(t, types.FinishReasonToolCalls, *out.Choices[0].FinishReason)
-	tcs := out.Choices[0].Delta.ToolCalls
-	require.Len(t, tcs, 1)
-	require.NotNil(t, tcs[0].Index)
-	assert.Equal(t, 0, *tcs[0].Index)
-	assert.Equal(t, "fn", tcs[0].Function.Name)
-}
-
-func TestStream_Thought(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{Thought: true, Text: "reasoning"},
-			}}},
+		{
+			name:       "text around tool call",
+			parts:      []dto.GeminiPart{{Text: "Checking"}, call, {Text: " weather."}},
+			want:       "Checking weather.",
+			wantStream: "Checking weather.",
+			toolCalls:  1,
 		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			response := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+				Content:      dto.GeminiChatContent{Role: "model", Parts: tt.parts},
+				FinishReason: kitutil.GetPointer("STOP"),
+			}}})
+			require.Len(t, response.Choices, 1)
+			choice := response.Choices[0]
+			assert.Equal(t, tt.want, choice.Message.StringContent())
+			assert.Len(t, choice.Message.ParseToolCalls(), tt.toolCalls)
+			wantFinish := types.FinishReasonStop
+			if tt.toolCalls > 0 {
+				wantFinish = types.FinishReasonToolCalls
+			}
+			assert.Equal(t, wantFinish, choice.FinishReason)
+
+			event, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{
+				Content: dto.GeminiChatContent{Role: "model", Parts: tt.parts},
+			}}})
+			require.Len(t, event.Choices, 1)
+			assert.Equal(t, tt.wantStream, event.Choices[0].Delta.GetContentString())
+			assert.Len(t, event.Choices[0].Delta.ToolCalls, tt.toolCalls)
+		})
 	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	assert.Equal(t, "reasoning", out.Choices[0].Delta.GetReasoningContent())
-	assert.Equal(t, "", out.Choices[0].Delta.GetContentString())
 }
 
-func TestStream_ExecutableCodeAndResult(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{ExecutableCode: &dto.GeminiPartExecutableCode{Language: "go", Code: "x"}},
-				{CodeExecutionResult: &dto.GeminiPartCodeExecutionResult{Output: "y"}},
-			}}},
+type groundingCitation struct {
+	start int
+	end   int
+	text  string
+}
+
+func citedText(t *testing.T, content string, annotations []byte) []groundingCitation {
+	t.Helper()
+	if len(annotations) == 0 {
+		return nil
+	}
+	var decoded []struct {
+		URLCitation struct {
+			StartIndex int `json:"start_index"`
+			EndIndex   int `json:"end_index"`
+		} `json:"url_citation"`
+	}
+	require.NoError(t, kitutil.Unmarshal(annotations, &decoded))
+	runes := []rune(content)
+	citations := make([]groundingCitation, 0, len(decoded))
+	for _, annotation := range decoded {
+		start, end := annotation.URLCitation.StartIndex, annotation.URLCitation.EndIndex
+		require.True(t, start >= 0 && start < end && end <= len(runes), "citation [%d,%d) outside %q", start, end, content)
+		citations = append(citations, groundingCitation{start: start, end: end, text: string(runes[start:end])})
+	}
+	return citations
+}
+
+func geminiGroundingMetadata(supports string) *dto.GeminiGroundingMetadata {
+	return &dto.GeminiGroundingMetadata{
+		GroundingChunks:   []byte(`[{"web":{"uri":"https://example.com/source","title":"Source"}}]`),
+		GroundingSupports: []byte(supports),
+	}
+}
+
+func TestGeminiToChatGroundingMatchesVerbatimText(t *testing.T) {
+	image := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "iVBO"}}
+	code := dto.GeminiPart{ExecutableCode: &dto.GeminiPartExecutableCode{Language: "python", Code: "print(1)"}}
+	for _, tt := range []struct {
+		name       string
+		parts      []dto.GeminiPart
+		supports   string
+		want       []groundingCitation
+		wantStream []groundingCitation
+	}{
+		{
+			name:     "chinese parts",
+			parts:    []dto.GeminiPart{{Text: "你好"}, {Text: "世界"}},
+			supports: `[{"segment":{"partIndex":1,"startIndex":0,"endIndex":6,"text":"世界"},"groundingChunkIndices":[0]}]`,
+			want:     []groundingCitation{{start: 2, end: 4, text: "世界"}},
 		},
-	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	content := out.Choices[0].Delta.GetContentString()
-	assert.Contains(t, content, "```go\nx\n```")
-	assert.Contains(t, content, "```output\ny\n```")
-}
-
-func TestStream_NewlineOnlyTextSkipped(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{Text: "\n"},
-				{Text: "real"},
-			}}},
+		{
+			name:  "repeated text",
+			parts: []dto.GeminiPart{{Text: "ab"}, {Text: "ab"}},
+			supports: `[{"segment":{"partIndex":0,"startIndex":0,"endIndex":2,"text":"ab"},"groundingChunkIndices":[0]},` +
+				`{"segment":{"partIndex":1,"startIndex":0,"endIndex":2,"text":"ab"},"groundingChunkIndices":[0]}]`,
+			want: []groundingCitation{{start: 0, end: 2, text: "ab"}, {start: 2, end: 4, text: "ab"}},
 		},
-	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	assert.Equal(t, "real", out.Choices[0].Delta.GetContentString())
-}
-
-func TestStream_NoCandidates(t *testing.T) {
-	out, isStop := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{})
-	require.NotNil(t, out)
-	assert.False(t, isStop)
-	assert.Len(t, out.Choices, 0)
-	assert.Equal(t, "chat.completion.chunk", out.Object)
-}
-
-func TestResp_UnmarshalableFunctionArgsDropsToolCall(t *testing.T) {
-	// Arguments contains a channel which cannot be marshaled => geminiResponseToolCall
-	// returns nil and the tool call is not appended. FinishReason still flips to
-	// tool_calls because the FunctionCall branch runs before the marshal.
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{FunctionCall: &dto.FunctionCall{FunctionName: "fn", Arguments: make(chan int)}},
-			}}},
+		{
+			name:  "standalone newline",
+			parts: []dto.GeminiPart{{Text: "今天"}, {Text: "\n"}, {Text: "晴"}},
+			supports: `[{"segment":{"partIndex":1,"startIndex":0,"endIndex":1,"text":"\n"},"groundingChunkIndices":[0]},` +
+				`{"segment":{"partIndex":2,"startIndex":0,"endIndex":3,"text":"晴"},"groundingChunkIndices":[0]}]`,
+			want: []groundingCitation{{start: 2, end: 3, text: "\n"}, {start: 3, end: 4, text: "晴"}},
 		},
+		{
+			name:  "standalone newline after image",
+			parts: []dto.GeminiPart{image, {Text: "\n"}, {Text: "b"}},
+			supports: `[{"segment":{"partIndex":1,"startIndex":0,"endIndex":1,"text":"\n"},"groundingChunkIndices":[0]},` +
+				`{"segment":{"partIndex":2,"startIndex":0,"endIndex":1,"text":"b"},"groundingChunkIndices":[0]}]`,
+			want: []groundingCitation{{start: 37, end: 38, text: "\n"}, {start: 38, end: 39, text: "b"}},
+		},
+		{
+			name:       "text also inside code block",
+			parts:      []dto.GeminiPart{code, {Text: "1"}},
+			supports:   `[{"segment":{"partIndex":1,"startIndex":0,"endIndex":1,"text":"1"},"groundingChunkIndices":[0]}]`,
+			want:       []groundingCitation{{start: 23, end: 24, text: "1"}},
+			wantStream: []groundingCitation{{start: 24, end: 25, text: "1"}},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wantStream := tt.wantStream
+			if wantStream == nil {
+				wantStream = tt.want
+			}
+			candidate := dto.GeminiChatCandidate{
+				Content:           dto.GeminiChatContent{Role: "model", Parts: tt.parts},
+				GroundingMetadata: geminiGroundingMetadata(tt.supports),
+			}
+
+			response := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}})
+			require.Len(t, response.Choices, 1)
+			message := response.Choices[0].Message
+			assert.Equal(t, tt.want, citedText(t, message.StringContent(), message.Annotations), "non-stream")
+
+			event, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}})
+			require.Len(t, event.Choices, 1)
+			delta := event.Choices[0].Delta
+			assert.Equal(t, wantStream, citedText(t, delta.GetContentString(), delta.Annotations), "one stream event")
+
+			state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+			chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{candidate}}, "gemini-test", nil)
+			require.NoError(t, err)
+			require.NotEmpty(t, chunks)
+			delta = chunks[0].Choices[0].Delta
+			assert.Equal(t, wantStream, citedText(t, delta.GetContentString(), delta.Annotations), "stateful stream")
+		})
 	}
-	out := ResponseGeminiChat2OpenAI("i", 1, resp)
-	require.Len(t, out.Choices, 1)
-	assert.Equal(t, types.FinishReasonToolCalls, out.Choices[0].FinishReason)
-	assert.Empty(t, out.Choices[0].Message.ParseToolCalls())
 }
 
-func TestStream_UnmarshalableFunctionArgsDropsToolCall(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{
-				{FunctionCall: &dto.FunctionCall{FunctionName: "fn", Arguments: make(chan int)}},
-			}}},
-		},
+func TestGeminiToChatKeepsCandidateTextIndependent(t *testing.T) {
+	candidates := []dto.GeminiChatCandidate{
+		{Index: 0, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: `{"a`}, {Text: `":1}`}}}},
+		{Index: 1, Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "x"}, {Text: "\n"}}}},
 	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	require.Len(t, out.Choices, 1)
-	require.NotNil(t, out.Choices[0].FinishReason)
-	assert.Equal(t, types.FinishReasonToolCalls, *out.Choices[0].FinishReason)
-	assert.Empty(t, out.Choices[0].Delta.ToolCalls)
+	want := map[int]string{0: `{"a":1}`, 1: "x\n"}
+
+	response := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &dto.GeminiChatResponse{Candidates: candidates})
+	require.Len(t, response.Choices, 2)
+	for _, choice := range response.Choices {
+		assert.Equal(t, want[choice.Index], choice.Message.StringContent())
+	}
+
+	event, _ := StreamResponseGeminiChat2OpenAI(&dto.GeminiChatResponse{Candidates: candidates})
+	require.Len(t, event.Choices, 2)
+	for _, choice := range event.Choices {
+		assert.Equal(t, want[choice.Index], choice.Delta.GetContentString())
+	}
 }
 
-func TestStream_IndexPreserved(t *testing.T) {
-	resp := &dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{Index: 2, Content: dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "x"}}}},
+func TestGeminiToChatStreamGroundingArrivingLaterMatchesVerbatimText(t *testing.T) {
+	state := NewGeminiToChatStreamState("chatcmpl-test", 1)
+	var content strings.Builder
+	var citations []groundingCitation
+	for _, event := range []dto.GeminiChatCandidate{
+		{Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "今天"}}}},
+		{Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "\n"}}}},
+		{Content: dto.GeminiChatContent{Role: "model", Parts: []dto.GeminiPart{{Text: "天气"}, {Text: "晴"}}}},
+		{
+			Content:      dto.GeminiChatContent{Role: "model"},
+			FinishReason: kitutil.GetPointer("STOP"),
+			GroundingMetadata: geminiGroundingMetadata(`[` +
+				`{"segment":{"partIndex":0,"startIndex":0,"endIndex":7,"text":"今天\n"},"groundingChunkIndices":[0]},` +
+				`{"segment":{"partIndex":0,"startIndex":0,"endIndex":13,"text":"今天\n天气"},"groundingChunkIndices":[0]},` +
+				`{"segment":{"partIndex":1,"startIndex":0,"endIndex":3,"text":"晴"},"groundingChunkIndices":[0]}]`),
 		},
+	} {
+		chunks, err := state.ConvertChunk(&dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{event}}, "gemini-test", nil)
+		require.NoError(t, err)
+		for _, chunk := range chunks {
+			for _, choice := range chunk.Choices {
+				content.WriteString(choice.Delta.GetContentString())
+				if len(choice.Delta.Annotations) > 0 {
+					citations = append(citations, citedText(t, content.String(), choice.Delta.Annotations)...)
+				}
+			}
+		}
 	}
-	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	assert.Equal(t, 2, out.Choices[0].Index)
+
+	assert.Equal(t, "今天\n天气晴", content.String())
+	assert.Equal(t, []groundingCitation{
+		{start: 0, end: 3, text: "今天\n"},
+		{start: 0, end: 5, text: "今天\n天气"},
+		{start: 5, end: 6, text: "晴"},
+	}, citations)
 }

@@ -5,6 +5,7 @@ const (
 	ScopeChannelProfitPreview = "channel.profit-preview"
 	ScopeVeridropDetection    = "veridrop-detection"
 	ScopeRelayErrorDisplay    = "system-tuning.relay-error-display"
+	ScopeModelSquareOrder     = "models.square-order"
 	ScopeAuditSecurityMonitor = "security.audit-monitor"
 	// ScopeCommissionTierReset 覆盖员工页的「提成周期重置」卡片。它不是系统设置页的分区，
 	// 权限跟随员工管理菜单（见 middleware/system_settings_auth.go），与同一张卡片上的

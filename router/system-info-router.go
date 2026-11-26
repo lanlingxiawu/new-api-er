@@ -26,8 +26,10 @@ func registerSystemInfoRoutes(apiRouter *gin.RouterGroup) {
 	// 性能剖析：开关状态 + 原始 profile 下载。
 	// heap / goroutine dump 会带出内存中的凭据与用户数据，独立于 admin_menu.system_info
 	// 权限目录之外，始终只对 root 开放（即使某个管理员已获得 system_info 菜单权限）。
-	systemInfoRoute.GET("/pprof-status", middleware.RootAuth(), controller.GetPprofStatus)
-	systemInfoRoute.GET("/pprof/*name", middleware.RootAuth(), controller.ServePprofProfile)
+	rootInfoRoute := apiRouter.Group("/system-info", middleware.RootAuth())
+	rootInfoRoute.GET("/sync", controller.GetNodeSync)
+	rootInfoRoute.GET("/pprof-status", controller.GetPprofStatus)
+	rootInfoRoute.GET("/pprof/*name", controller.ServePprofProfile)
 }
 
 // systemInfoPermissionRoutes lists every route under /api/system-info beyond

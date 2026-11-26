@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"github.com/QuantumNous/new-api/constant"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -106,4 +107,18 @@ func insertPricingEndpointAbility(t *testing.T, channelID int, modelName string)
 		ChannelId: channelID,
 		Enabled:   true,
 	}).Error)
+}
+
+func pricingEndpointTypesByModel(t *testing.T) map[string][]constant.EndpointType {
+	t.Helper()
+	InitChannelCache()
+	return pricingEndpointTypesFromPricing(GetPricing())
+}
+
+func pricingEndpointTypesFromPricing(pricings []Pricing) map[string][]constant.EndpointType {
+	byModel := make(map[string][]constant.EndpointType)
+	for _, pricing := range pricings {
+		byModel[pricing.ModelName] = pricing.SupportedEndpointTypes
+	}
+	return byModel
 }

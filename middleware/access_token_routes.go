@@ -368,6 +368,10 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/system-task/current":                 accessTokenScopeRule("ops:read"),
 	"GET /api/system-task/:task_id":                accessTokenScopeRule("ops:read"),
 	"GET /api/system-info/instances":               accessTokenScopeRule("ops:read"),
+	"POST /api/channel/:id/plugin_login":           accessTokenSessionRule,
+	"POST /api/channel/:id/plugin_login/continue":  accessTokenSessionRule,
+	"POST /api/channel/plugin_login/callback":      accessTokenSessionRule,
+	"GET /api/system-info/sync":                    accessTokenSessionRule,
 	"DELETE /api/system-info/stale-instances":      accessTokenScopeRule("ops:write"),
 	"DELETE /api/system-info/instances/:node_name": accessTokenScopeRule("ops:write"),
 
@@ -385,6 +389,9 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/plugin/task/:key/status":              accessTokenScopeRule("plugin:write"),
 	"POST /api/plugin/task/:key/dryrun":              accessTokenScopeRule("plugin:write"),
 	"DELETE /api/plugin/task/:key/versions/:version": accessTokenScopeRule("plugin:write"),
+	// router/api-router.go: /api/request_plugin
+	"PUT /api/request_plugin/instances": accessTokenSessionRule,
+	"POST /api/request_plugin/dry_run":  accessTokenSessionRule,
 
 	// router/channel-router.go: the key route is RootAuth, not Casbin-guarded.
 	"POST /api/channel/:id/key": accessTokenScopeRule(service.AccessTokenScopeOf(authz.ChannelSecretView)),
@@ -433,6 +440,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/data/quota/export/jobs/:job_id":              accessTokenSessionRule,
 	"DELETE /api/data/quota/export/jobs/:job_id":           accessTokenSessionRule,
 	"GET /api/data/quota/export/jobs/:job_id/download-url": accessTokenSessionRule,
+	"GET /api/data/perf-metrics/summary":                   accessTokenScopeRule("log:read"),
 
 	// router/api-router.go: /api/group, /api/prefill_group
 	"GET /api/group/":               accessTokenScopeRule("group:read"),
@@ -461,6 +469,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/models/sync_upstream":        accessTokenScopeRule("model:write"),
 	"POST /api/models/delete":               accessTokenScopeRule("model:write"),
 	"GET /api/models/missing":               accessTokenScopeRule("model:read"),
+	"GET /api/models/square_usage":          accessTokenScopeRule("log:read"),
 	"GET /api/models/":                      accessTokenScopeRule("model:read"),
 	"GET /api/models/search":                accessTokenScopeRule("model:read"),
 	"GET /api/models/:id":                   accessTokenScopeRule("model:read"),

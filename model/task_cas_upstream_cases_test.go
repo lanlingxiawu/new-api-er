@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"github.com/glebarez/sqlite"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +12,10 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 // Cases from upstream/main:model/task_cas_test.go, run on the fork's shared
@@ -29,6 +35,76 @@ func insertTask(t *testing.T, task *Task) {
 			DB.Unscoped().Delete(&Task{}, id)
 		}
 	})
+}
+
+func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "task_polling_test_"}})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			previousDB := DB
+			DB = db
+			t.Cleanup(func() {
+				DB = previousDB
+				assert.NoError(t, db.Migrator().DropTable(&Task{}))
+				assert.NoError(t, sqlDB.Close())
+			})
+			require.NoError(t, db.AutoMigrate(&Task{}))
+			var version string
+			versionQuery := "SELECT version()"
+			if dialect == "sqlite" {
+				versionQuery = "SELECT sqlite_version()"
+			}
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Logf("database version: %s", version)
+			assert.False(t, HasUnfinishedSyncTasks())
+
+			const cutoff int64 = 1_800_000_000
+			for _, status := range []TaskStatus{TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusSuccess, TaskStatusFailure} {
+				for _, progress := range []string{"99%", "100%"} {
+					t.Run(string(status)+"/"+progress, func(t *testing.T) {
+						task := &Task{TaskID: "query_candidate", Status: status, Progress: progress, SubmitTime: cutoff - 1}
+						insertTask(t, task)
+						t.Cleanup(func() { assert.NoError(t, db.Delete(task).Error) })
+						unfinished := status != TaskStatusSuccess && status != TaskStatusFailure
+						assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
+						if unfinished {
+							require.Len(t, GetAllUnFinishSyncTasks(1), 1)
+							assert.Equal(t, task.ID, GetAllUnFinishSyncTasks(1)[0].ID)
+							require.Len(t, GetTimedOutUnfinishedTasks(cutoff, 1), 1)
+							assert.Equal(t, task.ID, GetTimedOutUnfinishedTasks(cutoff, 1)[0].ID)
+						} else {
+							assert.Empty(t, GetAllUnFinishSyncTasks(1))
+							assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1))
+						}
+						require.NoError(t, db.Model(task).Update("submit_time", cutoff).Error)
+						assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1), "the timeout cutoff is exclusive")
+						assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
+					})
+				}
+			}
+		})
+	}
 }
 
 func TestGetTaskForProtocolObservationScopesOwnerAndPlatform(t *testing.T) {

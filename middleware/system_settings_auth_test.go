@@ -61,6 +61,23 @@ func TestPolicyCompatibilityKeepsLegacyPermissionBoundaries(t *testing.T) {
 	assert.False(t, AllowsSystemSettingsOption(c, "probe_routing_setting.max_input_chars"))
 }
 
+func TestRequireSystemSettingsScope_ModelSquareOrderRequiresRoot(t *testing.T) {
+	for _, role := range []int{common.RoleRootUser, common.RoleAdminUser} {
+		ctx, recorder := systemSettingsContext(t, http.MethodPut, "/api/option/", `{"scope":"models.square-order","key":"model_square_setting.sort_mode","value":"usage"}`)
+		ctx.Set("id", 1)
+		ctx.Set("role", role)
+		RequireSystemSettingsScope(authz.ActionEdit)(ctx)
+		if role == common.RoleRootUser {
+			require.False(t, ctx.IsAborted())
+			require.True(t, AllowsSystemSettingsOption(ctx, "model_square_setting.sort_mode"))
+			require.False(t, AllowsSystemSettingsOption(ctx, "payment_setting.epay_sign_type"))
+		} else {
+			require.True(t, ctx.IsAborted())
+			require.Equal(t, http.StatusForbidden, recorder.Code)
+		}
+	}
+}
+
 func TestRequireSystemSettingsScope_AdminRequiresKnownScope(t *testing.T) {
 	for _, url := range []string{"/api/option/", "/api/option/?scope=unknown.scope"} {
 		ctx, _ := systemSettingsContext(t, http.MethodGet, url, "")

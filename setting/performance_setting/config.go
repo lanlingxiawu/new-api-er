@@ -10,6 +10,7 @@ import (
 
 // PerformanceSetting 性能设置配置
 type PerformanceSetting struct {
+	ImageReencodeConcurrency int  `json:"image_reencode_concurrency"`
 	StrictRequestJSONEnabled bool `json:"strict_request_json_enabled"`
 	BodyGovernanceEnabled    bool `json:"body_governance_enabled"`
 	BodyMemoryBudgetMB       int  `json:"body_memory_budget_mb"`
@@ -59,6 +60,7 @@ func publishPerformanceSetting() {
 		return
 	}
 	performanceSnapshot.Publish(performanceSetting)
+	common.ImageEncoders.SetLimit(performanceSetting.ImageReencodeConcurrency)
 	common.SetRequestValidationConfig(common.RequestValidationConfig{
 		StrictJSONEnabled: performanceSetting.StrictRequestJSONEnabled,
 	})
@@ -102,6 +104,9 @@ func ResetStats() {
 }
 
 func ValidatePerformanceSetting(value PerformanceSetting) error {
+	if value.ImageReencodeConcurrency < 0 || value.ImageReencodeConcurrency > 256 {
+		return fmt.Errorf("image reencode concurrency must be between 0 and 256")
+	}
 	if value.BodyMemoryBudgetMB < 0 || int64(value.BodyMemoryBudgetMB) > (1<<43)-1 {
 		return fmt.Errorf("invalid body memory budget")
 	}
@@ -124,7 +129,7 @@ func ParsePerformanceUpdate(values map[string]string) (PerformanceSetting, error
 			if _, err := strconv.ParseBool(value); err != nil {
 				return draft, err
 			}
-		case "body_memory_budget_mb", "disk_cache_threshold_mb", "disk_cache_max_size_mb", "monitor_cpu_threshold", "monitor_memory_threshold", "monitor_disk_threshold":
+		case "image_reencode_concurrency", "body_memory_budget_mb", "disk_cache_threshold_mb", "disk_cache_max_size_mb", "monitor_cpu_threshold", "monitor_memory_threshold", "monitor_disk_threshold":
 			if _, err := strconv.Atoi(value); err != nil {
 				return draft, err
 			}

@@ -1107,6 +1107,7 @@ func UpdateUser(c *gin.Context) {
 	defer recordManageAuditForUser(c, updatedUser.Id, originUser.Username, "user.update", auditParams)
 	var followupError error
 	if authzTouched {
+		model.BumpSyncTopic(model.SyncTopicAuthz)
 		if err := authz.ReloadPolicy(); err != nil {
 			followupError = errors.Join(followupError, err)
 		}
@@ -1507,6 +1508,7 @@ func CreateUser(c *gin.Context) {
 	model.RequestAuditChanges(c).Merge(permissionAudit)
 	var permissionReloadError error
 	if authzTouched {
+		model.BumpSyncTopic(model.SyncTopicAuthz)
 		permissionReloadError = authz.ReloadPolicy()
 	}
 	cleanUser.FinishInsert(0)
@@ -1704,6 +1706,7 @@ func ManageUser(c *gin.Context) {
 	defer recordManageAuditForUser(c, user.Id, user.Username, "user.manage", auditParams)
 	var followupError error
 	if roleChanged {
+		model.BumpSyncTopic(model.SyncTopicAuthz)
 		if err := authz.ReloadPolicy(); err != nil {
 			followupError = errors.Join(followupError, err)
 		}

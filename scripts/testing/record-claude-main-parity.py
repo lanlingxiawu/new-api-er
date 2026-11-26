@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-BASELINE = "bd6bb53019fb7e21804b31ab7365c9b2097f4b6c"
+BASELINE = "81c1fd20efade39a5d5692c8018dfef4cfb30e1d"
 root = Path(__file__).resolve().parents[2]
 checkout = Path(sys.argv[1]).resolve()
 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()

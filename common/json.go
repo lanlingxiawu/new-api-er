@@ -2,10 +2,11 @@ package common
 
 import (
 	"bytes"
-	"encoding/json"
+	stdjson "encoding/json"
 	"errors"
 	"io"
 
+	"github.com/MoeForge/moego/json"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/gin-gonic/gin/binding"
 )
@@ -26,6 +27,10 @@ func (hostJSONCodec) Marshal(v any) ([]byte, error) {
 
 func (hostJSONCodec) Unmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v)
+}
+
+func (hostJSONCodec) UnmarshalNoCopy(data []byte, v any) error {
+	return json.UnmarshalNoCopy(data, v)
 }
 
 func (hostJSONCodec) Decode(r io.Reader, v any) error {
@@ -59,7 +64,7 @@ func (r *jsonDocumentReader) Read(p []byte) (int, error) {
 
 func (hostJSONCodec) DecodeSingle(r io.Reader, v any) error {
 	reader := &jsonDocumentReader{Reader: r}
-	decoder := json.NewDecoder(reader)
+	decoder := stdjson.NewDecoder(reader)
 	if err := decoder.Decode(v); err != nil {
 		return err
 	}
@@ -104,12 +109,12 @@ func Unmarshal(data []byte, v any) error {
 // Use it at restricted management boundaries where silently accepting a
 // duplicate key could make the authorized payload ambiguous.
 func UnmarshalJSONObject(data []byte) (map[string]RawMessage, error) {
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := stdjson.NewDecoder(bytes.NewReader(data))
 	start, err := decoder.Token()
 	if err != nil {
 		return nil, err
 	}
-	if start != json.Delim('{') {
+	if start != stdjson.Delim('{') {
 		return nil, errors.New("expected a JSON object")
 	}
 	fields := make(map[string]RawMessage)
@@ -140,6 +145,12 @@ func UnmarshalJSONObject(data []byte) (map[string]RawMessage, error) {
 	return fields, nil
 }
 
+// UnmarshalNoCopy borrows strings and raw JSON from data. Keep data and borrowed
+// raw JSON immutable while decoded values are in use.
+func UnmarshalNoCopy(data []byte, v any) error {
+	return kitutil.UnmarshalNoCopy(data, v)
+}
+
 func UnmarshalJsonStr(data string, v any) error {
 	return kitutil.UnmarshalJsonStr(data, v)
 }
@@ -152,6 +163,23 @@ func DecodeJson(reader io.Reader, v any) error {
 // whitespace and EOF. DecodeJson intentionally retains its streaming contract.
 func DecodeSingleJson(reader io.Reader, v any) error {
 	return (hostJSONCodec{}).DecodeSingle(reader, v)
+}
+
+// DecodeJsonBody reads one JSON value and requires EOF after trailing whitespace.
+// Seekable readers let the decoder process large values through a bounded window.
+func DecodeJsonBody(reader io.Reader, v any) error {
+	decoder := stdjson.NewDecoder(reader)
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	var extra struct{}
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("multiple JSON values in request body")
+	}
+	return nil
 }
 
 // DecodeJsonWithValidation decodes JSON and applies Gin's configured binding-tag

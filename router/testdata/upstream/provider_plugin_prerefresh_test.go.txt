@@ -1,0 +1,51 @@
+func TestExpiringCredentialIsRefreshedBeforeTheRequest(t *testing.T) {
+	harness := newRelayHarness(t)
+	registerRotatingPlugin(t, "relay-before", "")
+	harness.upstream.respond = rejectOldCredential(http.StatusUnauthorized, `{}`)
+	harness.install(t, harness.pluginChannel("relay-before", credentialFor(t, "relay-before", time.Now().Add(10*time.Second).Unix())))
+
+	outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
+
+	require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+	requests := harness.upstream.captured()
+	require.Len(t, requests, 2)
+	assert.Equal(t, "/oauth/token", requests[0].URL)
+	assert.Equal(t, "Bearer new-access", requests[1].Header.Get("Authorization"))
+}
+
+func TestFailedRefreshBeforeTheRequest(t *testing.T) {
+	failToken := func(w http.ResponseWriter, _ int, request capturedRequest) {
+		if request.URL == "/oauth/token" {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		writeChat(w, request)
+	}
+	t.Run("a credential that has not expired is still used", func(t *testing.T) {
+		harness := newRelayHarness(t)
+		registerRotatingPlugin(t, "relay-keep", "")
+		harness.upstream.respond = failToken
+		harness.install(t, harness.pluginChannel("relay-keep", credentialFor(t, "relay-keep", time.Now().Add(10*time.Second).Unix())))
+
+		outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
+
+		require.Equal(t, http.StatusOK, outcome.status, outcome.body)
+		requests := harness.upstream.captured()
+		require.Len(t, requests, 2)
+		assert.Equal(t, "Bearer old-access", requests[1].Header.Get("Authorization"))
+	})
+	t.Run("an expired credential fails the request", func(t *testing.T) {
+		harness := newRelayHarness(t)
+		registerRotatingPlugin(t, "relay-expired", "")
+		harness.upstream.respond = failToken
+		harness.install(t, harness.pluginChannel("relay-expired", credentialFor(t, "relay-expired", time.Now().Add(-time.Minute).Unix())))
+
+		outcome := harness.post(t, "/v1/chat/completions", relayTestBody)
+
+		assert.GreaterOrEqual(t, outcome.status, http.StatusBadRequest, outcome.body)
+		assert.Len(t, harness.upstream.captured(), 1, "only the refresh was sent")
+		assert.Zero(t, outcome.quota)
+		assert.NotContains(t, outcome.body, "old-refresh")
+		assert.NotContains(t, outcome.body, "refresh failed with", "the plugin's message stays in the gateway")
+	})
+}

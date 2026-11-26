@@ -67,7 +67,7 @@ func (s *sanitizedLogWriter) Printf(format string, args ...any) {
 	if !common.DebugEnabled {
 		for i, arg := range args {
 			if err, ok := arg.(error); ok {
-				args[i] = sanitizeDBError(err)
+				args[i] = SanitizeDBError(err)
 			}
 		}
 	}
@@ -76,7 +76,7 @@ func (s *sanitizedLogWriter) Printf(format string, args ...any) {
 
 // 只收敛数据库服务端生成的驱动错误(消息可能内联数据值);网络/上下文等
 // 其它错误不含查询数据,原样保留以便排障。
-func sanitizeDBError(err error) error {
+func SanitizeDBError(err error) error {
 	var mysqlErr *mysql.MySQLError
 	if errors.As(err, &mysqlErr) {
 		return fmt.Errorf("mysql error %d", mysqlErr.Number)

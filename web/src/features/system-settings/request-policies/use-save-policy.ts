@@ -80,7 +80,10 @@ export function useSavePolicy(
       }
       return { options: savedOptions }
     },
-    onSuccess: () => {
+    onSuccess: (_, options) => {
+      if ("channel_affinity_setting.rules" in options) {
+        void client.invalidateQueries({queryKey: ["channel-affinity-cache"]})
+      }
       toast.success(t('Saved successfully'))
     },
     onSettled: () => {

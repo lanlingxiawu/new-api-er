@@ -76,6 +76,7 @@ import { formatBytes, type PerformanceStats } from './performance-stats'
 const perfSchema = z.object({
   performance_setting: z.object({
     body_governance_enabled: z.boolean(),
+    image_reencode_concurrency: z.coerce.number().int().min(0).max(256),
     body_memory_budget_mb: z.coerce.number().int().min(0),
     disk_cache_enabled: z.boolean(),
     disk_cache_threshold_mb: z.coerce.number().min(1),
@@ -93,6 +94,7 @@ type PerfFormValues = z.output<typeof perfSchema>
 
 type FlatPerfDefaults = {
   'performance_setting.body_governance_enabled': boolean
+  'performance_setting.image_reencode_concurrency': number
   'performance_setting.body_memory_budget_mb': number
   'performance_setting.disk_cache_enabled': boolean
   'performance_setting.disk_cache_threshold_mb': number
@@ -108,6 +110,7 @@ const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
   performance_setting: {
     body_governance_enabled:
       defaults['performance_setting.body_governance_enabled'],
+    image_reencode_concurrency: defaults['performance_setting.image_reencode_concurrency'] ?? 0,
     body_memory_budget_mb:
       defaults['performance_setting.body_memory_budget_mb'],
     disk_cache_enabled: defaults['performance_setting.disk_cache_enabled'],
@@ -129,6 +132,8 @@ const buildFormDefaults = (defaults: FlatPerfDefaults): PerfFormInput => ({
 const normalizeFormValues = (values: PerfFormValues): FlatPerfDefaults => ({
   'performance_setting.body_governance_enabled':
     values.performance_setting.body_governance_enabled,
+  'performance_setting.image_reencode_concurrency':
+    values.performance_setting.image_reencode_concurrency,
   'performance_setting.body_memory_budget_mb':
     values.performance_setting.body_memory_budget_mb,
   'performance_setting.disk_cache_enabled':
@@ -492,6 +497,31 @@ export function PerformanceSection(props: Props) {
                             />
                           </FormControl>
                         </SettingsSwitchItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name='performance_setting.image_reencode_concurrency'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Image re-encoding concurrency')}</FormLabel>
+                          <FormControl>
+                            <Input
+                              type='number'
+                              min={0}
+                              max={256}
+                              step={1}
+                              {...safeNumberFieldProps(field)}
+                              disabled={!canEdit}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t(
+                              'Set to 0 to use the server default.'
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
                       )}
                     />
                     <FormField

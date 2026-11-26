@@ -227,7 +227,7 @@ func TestThirdPartySD2AcceptedResolutionsFollowPricingMatrix(t *testing.T) {
 	require.NoError(t, applySD2Matrix(`{"`+sd2FastModel+`":{"1080p":{"no_video":6.6,"with_video":3.9}}}`))
 	facts = facts1080p(t, sd2FastModel)
 	require.NoError(t, billing_setting.ValidateForkTaskUsageFacts("thirdpartysd2", sd2FastModel, sd2FastModel, facts))
-	expression, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", sd2FastModel, "")
+	expression, _, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", sd2FastModel, "")
 	require.True(t, ok)
 	cost, trace, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts})
 	require.NoError(t, err)
@@ -267,15 +267,15 @@ func TestThirdPartySD2UsageFacts(t *testing.T) {
 func TestThirdPartySD2MatrixBillingExpression(t *testing.T) {
 	plugin := loadSD2Plugin(t)
 	for _, modelName := range []string{sd2Model, sd2FastModel} {
-		expression, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", modelName, "")
+		expression, _, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", modelName, "")
 		require.True(t, ok, modelName)
 		schema, _ := plugin.Meta.UsageForModel(modelName)
 		assert.True(t, billing_setting.TaskExprCompatible(expression, schema), modelName)
 	}
-	_, ok := billing_setting.ResolveTaskBillingExpr("doubao", sd2Model, "")
+	_, _, ok := billing_setting.ResolveTaskBillingExpr("doubao", sd2Model, "")
 	assert.False(t, ok, "the matrix only prices the thirdpartysd2 plugin")
 
-	aliasExpression, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", "my-sd2-alias", sd2Model)
+	aliasExpression, _, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", "my-sd2-alias", sd2Model)
 	require.True(t, ok)
 	expression, _ := model_setting.GetThirdPartySD2BillingExpr(sd2Model)
 	assert.Equal(t, expression, aliasExpression)
@@ -299,7 +299,7 @@ func TestThirdPartySD2MatrixBillingExpression(t *testing.T) {
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.model+"/"+testCase.resolution+"/"+testCase.videoInput, func(t *testing.T) {
-			expression, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", testCase.model, "")
+			expression, _, ok := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", testCase.model, "")
 			require.True(t, ok)
 			cost, trace, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: map[string]any{
 				"tokens": testCase.tokens, "output_resolution": testCase.resolution, "video_input": testCase.videoInput,
@@ -311,7 +311,7 @@ func TestThirdPartySD2MatrixBillingExpression(t *testing.T) {
 	}
 
 	t.Run("completion overlays upstream tokens on the frozen facts", func(t *testing.T) {
-		expression, _ := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", sd2Model, "")
+		expression, _, _ := billing_setting.ResolveTaskBillingExpr("thirdpartysd2", sd2Model, "")
 		snapshot := &billingexpr.BillingSnapshot{
 			BillingMode: billing_setting.BillingModeTieredExpr, ModelName: sd2Model, ExprString: expression,
 			ExprHash: billingexpr.ExprHashString(expression), GroupRatio: 1, QuotaPerUnit: common.QuotaPerUnit,

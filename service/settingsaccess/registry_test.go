@@ -11,6 +11,7 @@ import (
 // 不属于系统设置页分区的作用域：权限映射在 middleware/system_settings_auth.go 里单独指定。
 var nonSystemSettingsScopes = []string{
 	ScopeChannelProfitPreview,
+	ScopeModelSquareOrder,
 	ScopeVeridropDetection,
 	ScopeCommissionTierReset,
 	ScopeAuditSecurityMonitor,
@@ -30,6 +31,11 @@ func TestRegistryCoversEverySystemSettingsScope(t *testing.T) {
 }
 
 func TestOptionKeyAllowlist(t *testing.T) {
+	assert.True(t, AllowsOption(ScopeModelSquareOrder, "model_square_setting.sort_mode"))
+	assert.False(t, AllowsGroup(ScopeModelSquareOrder, "model_square_setting", map[string]string{"sort_mode": "usage"}))
+	assert.True(t, AllowsOption("billing.payment", "payment_setting.epay_sign_type"))
+	assert.False(t, AllowsGroup("billing.payment", "payment_setting", map[string]string{"epay_sign_type": "RSA"}))
+
 	assert.True(t, AllowsOption("request-policies.filtering", "claude_stream_validation_setting.enabled"))
 	assert.True(t, AllowsGroup("request-policies.filtering", "claude_stream_validation_setting", map[string]string{"enabled": "false"}))
 	assert.False(t, AllowsGroup("request-policies.routing", "claude_stream_validation_setting", map[string]string{"enabled": "false"}))

@@ -53,7 +53,7 @@ func TestSearchModelsMeta_OK(t *testing.T) {
 
 func TestGetModelMeta_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodGet, "/api/models_meta/x", nil)
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	GetModelMeta(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -62,7 +62,7 @@ func TestGetModelMeta_InvalidId(t *testing.T) {
 func TestGetModelMeta_NotFound(t *testing.T) {
 	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodGet, "/api/models_meta/999999991", nil)
-	idParam(ctx, "id", "999999991")
+	setTestRouteParam(ctx, "id", "999999991")
 	asAdmin(ctx, 1)
 	GetModelMeta(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -72,7 +72,7 @@ func TestGetModelMeta_OK(t *testing.T) {
 	requireDB(t)
 	m := mkModelMeta(t)
 	ctx, rec := newCtx(t, http.MethodGet, "/api/models_meta/"+strconv.Itoa(m.Id), nil)
-	idParam(ctx, "id", strconv.Itoa(m.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(m.Id))
 	asAdmin(ctx, 1)
 	GetModelMeta(ctx)
 	require.True(t, decodeResp(t, rec).Success, "body: %s", rec.Body.String())
@@ -150,7 +150,7 @@ func TestUpdateModelMeta_StatusOnly(t *testing.T) {
 
 func TestDeleteModelMeta_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/models_meta/x", nil)
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	DeleteModelMeta(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -160,7 +160,7 @@ func TestDeleteModelMeta_Success(t *testing.T) {
 	requireDB(t)
 	m := mkModelMeta(t)
 	ctx, rec := newCtx(t, http.MethodDelete, "/api/models_meta/"+strconv.Itoa(m.Id), nil)
-	idParam(ctx, "id", strconv.Itoa(m.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(m.Id))
 	asAdmin(ctx, 1)
 	DeleteModelMeta(ctx)
 	require.True(t, decodeResp(t, rec).Success)
@@ -178,7 +178,7 @@ func TestEnrichModels_Empty(t *testing.T) {
 
 func TestGetCodexChannelUsage_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodGet, "/api/channel/x/codex/usage", nil)
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	GetCodexChannelUsage(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -187,7 +187,7 @@ func TestGetCodexChannelUsage_InvalidId(t *testing.T) {
 func TestGetCodexChannelUsage_NotFound(t *testing.T) {
 	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodGet, "/api/channel/999999991/codex/usage", nil)
-	idParam(ctx, "id", "999999991")
+	setTestRouteParam(ctx, "id", "999999991")
 	asAdmin(ctx, 1)
 	GetCodexChannelUsage(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -198,7 +198,7 @@ func TestGetCodexChannelUsage_WrongType(t *testing.T) {
 	// Default channel type is 1 (OpenAI), not Codex.
 	ch := mkChannel(t, nil)
 	ctx, rec := newCtx(t, http.MethodGet, "/api/channel/"+strconv.Itoa(ch.Id)+"/codex/usage", nil)
-	idParam(ctx, "id", strconv.Itoa(ch.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(ch.Id))
 	asAdmin(ctx, 1)
 	GetCodexChannelUsage(ctx)
 	resp := decodeResp(t, rec)
@@ -210,7 +210,7 @@ func TestResetCodexChannelUsage_WrongType(t *testing.T) {
 	requireDB(t)
 	ch := mkChannel(t, nil)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/channel/"+strconv.Itoa(ch.Id)+"/codex/reset", nil)
-	idParam(ctx, "id", strconv.Itoa(ch.Id))
+	setTestRouteParam(ctx, "id", strconv.Itoa(ch.Id))
 	asAdmin(ctx, 1)
 	ResetCodexChannelUsage(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -218,7 +218,7 @@ func TestResetCodexChannelUsage_WrongType(t *testing.T) {
 
 func TestGetCodexChannelRateLimitResetCredits_InvalidId(t *testing.T) {
 	ctx, rec := newCtx(t, http.MethodGet, "/api/channel/x/codex/reset-credits", nil)
-	idParam(ctx, "id", "x")
+	setTestRouteParam(ctx, "id", "x")
 	asAdmin(ctx, 1)
 	GetCodexChannelRateLimitResetCredits(ctx)
 	require.False(t, decodeResp(t, rec).Success)
@@ -380,7 +380,7 @@ func TestDeploymentHandlers_IoNetDisabled(t *testing.T) {
 	for name, h := range handlers {
 		t.Run(name, func(t *testing.T) {
 			ctx, rec := newCtx(t, http.MethodGet, "/x", nil)
-			idParam(ctx, "id", "dep1")
+			setTestRouteParam(ctx, "id", "dep1")
 			asAdmin(ctx, 1)
 			h(ctx)
 			resp := decodeResp(t, rec)
@@ -415,7 +415,7 @@ func TestGetDeployment_MissingId_IoNetDisabled(t *testing.T) {
 	// disabled the response is the not-enabled error.
 	withIoNetDisabled(t)
 	ctx, rec := newCtx(t, http.MethodGet, "/x", nil)
-	idParam(ctx, "id", "")
+	setTestRouteParam(ctx, "id", "")
 	asAdmin(ctx, 1)
 	GetDeployment(ctx)
 	require.False(t, decodeResp(t, rec).Success)

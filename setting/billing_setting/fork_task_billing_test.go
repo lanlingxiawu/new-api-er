@@ -116,7 +116,7 @@ func TestValidateForkTaskModelPricing(t *testing.T) {
 		"sd2-alias has no priced resolution; an administrator must price it before it can be used")
 	assert.EqualError(t, ValidateForkTaskUsageFacts("thirdpartysd2", forkSD2FastModel, "", map[string]any{"output_resolution": "480p"}), unpriced)
 
-	_, ok := ResolveTaskBillingExpr("thirdpartysd2", forkSD2FastModel, "")
+	_, _, ok := ResolveTaskBillingExpr("thirdpartysd2", forkSD2FastModel, "")
 	assert.False(t, ok, "no expression prices the model")
 	// the other model keeps its prices
 	assert.NoError(t, ValidateForkTaskModelPricing("thirdpartysd2", forkSD2Model, ""))

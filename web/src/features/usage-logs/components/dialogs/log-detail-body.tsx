@@ -34,12 +34,15 @@ import {
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { RequestPluginAdminSteps, RequestPluginRecord } from '../request-plugin-record'
 import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import { Label } from '@/components/ui/label'
 import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { BILLING_PRICING_VARS } from '@/features/pricing/lib/billing-expr'
+import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
+import { getCachePriceLabels, getCachePricingMode } from '@/features/pricing/lib/cache-pricing'
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useIsAdmin } from '@/hooks/use-admin'
@@ -416,7 +419,7 @@ function BillingBreakdown(props: {
   const isClaude = other.claude === true
   const hasCacheWrite12h = (other.cache_creation_tokens_12h || 0) > 0
   const isTieredExpr = other.billing_mode === 'tiered_expr'
-  const tieredSummary = getTieredBillingSummary(other)
+  const tieredSummary = getTieredBillingSummary(other, log.model_name)
 
   const rows: MetricRow[] = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
@@ -510,7 +513,7 @@ function BillingBreakdown(props: {
     ) {
       rows.push({
         label: hasCacheWrite12h
-          ? t('Cache Creation (30m)')
+          ? t('Cache Write (30m)')
           : t('Cache Creation'),
         value: `${fmtPrice(baseInputUSD * other.cache_creation_ratio)}/M`,
         metric: 'price.cache_write',
@@ -544,7 +547,7 @@ function BillingBreakdown(props: {
     other.cache_creation_ratio_12h != null
   ) {
     rows.push({
-      label: t('Cache Creation (12h)'),
+      label: t('Cache Write (12h)'),
       value: `${fmtPrice(baseInputUSD * other.cache_creation_ratio_12h)}/M`,
       metric: 'price.cache_write_12h',
     })
@@ -684,6 +687,8 @@ function TokenBreakdown(props: {
 
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
+  const compiled = compileBillingExpression(decodeBillingExprB64(other.expr_b64))
+  const cacheMode = getCachePricingMode(compiled.status === 'ready' ? compiled.variables : [], log.model_name)
   const cacheRead = other.cache_tokens || 0
   const cacheWrite = other.cache_creation_tokens || 0
   const cacheWrite5m = other.cache_creation_tokens_5m || 0
@@ -815,7 +820,7 @@ function TokenBreakdown(props: {
             return (
               <DetailRow
                 key={variable.key}
-                label={t(variable.shortLabel)}
+                label={t(getCachePriceLabels(variable,cacheMode).shortLabel)}
                 value={count.toLocaleString()}
                 mono
               />
@@ -1721,6 +1726,7 @@ export function LogDetailBody(props: LogDetailBodyProps) {
               />
             )}
             <DynamicPricingBreakdown
+              modelName={props.log.model_name}
               compact
               billingExpr={decodeBillingExprB64(other.expr_b64)}
               matchedTierLabel={other.matched_tier}
@@ -1933,6 +1939,19 @@ export function LogDetailBody(props: LogDetailBodyProps) {
       </CompareCell>
 
       {/* Param override */}
+      <CompareCell row='requestPlugins' column={col} section={props.section}>
+        {other?.request_plugins?.length ? (
+          <DetailSection label={t('Request processing')}>
+            <RequestPluginRecord items={other.request_plugins} loadIcons={props.isRoot} />
+          </DetailSection>
+        ) : null}
+        {props.isAdmin && adminInfo?.request_plugins?.length ? (
+          <DetailSection label={t('Request processing steps')}>
+            <RequestPluginAdminSteps steps={adminInfo.request_plugins} />
+          </DetailSection>
+        ) : null}
+      </CompareCell>
+
       <CompareCell row='paramOverride' column={col} section={props.section}>
         {other?.po && Array.isArray(other.po) && other.po.length > 0 && (
           <DetailSection

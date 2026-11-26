@@ -87,18 +87,39 @@ func TestChannelUpdateConfigurationRollsBackAssociatedFailures(t *testing.T) {
 				}))
 			}
 
-			updated := Channel{Id: id, Name: "after", Key: "new-secret", Models: "new", Group: "default"}
+			updated := Channel{Id: id, Name: "after", Models: "new", Group: "default"}
 			zeroLimit := int64(0)
 			nextRatio := 2.0
 			updated.CostRatio = &nextRatio
 			edit := DailyLimitEdit{QuotaLimit: &zeroLimit}
-			err := updated.UpdateConfiguration(edit, 41)
+			audit := NewAuditChanges()
+			prepare := func(stored *Channel) error {
+				require.Equal(t, "old-secret", stored.Key)
+				updated.Key = "new-secret"
+				return nil
+			}
+			err := updated.UpdateConfigurationLocked(edit, audit, func(*Channel) error {
+				t.Fatal("key preparation ran for a different owner")
+				return nil
+			}, 42)
+			require.ErrorIs(t, err, ErrChannelNotAccessible)
+			err = updated.UpdateConfigurationLocked(edit, audit, prepare, 41)
+			require.Empty(t, audit.Targets)
 			require.Error(t, err)
 			assertOriginalChannelConfiguration(t, db, id)
 
 			db.Callback().Update().Remove(callbackName)
 			db.Callback().Create().Remove(callbackName)
-			require.NoError(t, updated.UpdateConfiguration(edit, 41))
+			require.NoError(t, updated.UpdateConfigurationLocked(edit, audit, prepare, 41))
+			var keyAudited bool
+			for _, field := range audit.Targets[0].Fields {
+				if len(field.Path) == 1 && field.Path[0] == "key" {
+					keyAudited = true
+					require.Empty(t, field.Old.Value)
+					require.Empty(t, field.New.Value)
+				}
+			}
+			require.True(t, keyAudited)
 			var stored Channel
 			require.NoError(t, db.First(&stored, id).Error)
 			require.Equal(t, "after", stored.Name)
