@@ -1,4 +1,4 @@
-import { test } from '@playwright/test'
+import { test } from './lib/session'
 import { smoke } from './lib/smoke'
 import {
   DEFAULT_BASE,

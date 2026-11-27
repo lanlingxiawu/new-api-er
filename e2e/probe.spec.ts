@@ -1,4 +1,4 @@
-import { test } from '@playwright/test'
+import { test } from './lib/session'
 import { DEFAULT_BASE, CLASSIC_BASE, statePath } from './lib/config'
 
 function attach(page: any, tag: string) {

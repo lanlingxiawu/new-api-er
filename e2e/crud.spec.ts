@@ -1,6 +1,6 @@
-import { test, expect, Page } from '@playwright/test'
+import { test, expect, Page, dashboardBearer } from './lib/session'
 import fs from 'node:fs'
-import { DEFAULT_BASE, CLASSIC_BASE, statePath } from './lib/config'
+import { DEFAULT_BASE, CLASSIC_BASE, CREDS, statePath } from './lib/config'
 
 function rec(obj: any) {
   fs.mkdirSync('./results', { recursive: true })
@@ -8,40 +8,35 @@ function rec(obj: any) {
 }
 
 // Stable across Playwright worker recycling via env var (set at launch)
-const TAG = process.env.E2E_TAG || 'e2e' + Date.now().toString().slice(-6)
+const TAG = process.env.E2E_TAG!
+const sessions = new WeakMap<Page, string>()
 
-// call the app's own API from page context (session cookie + New-Api-User header)
-async function apiCall(page: Page, method: string, path: string, body?: any) {
-  return await page.evaluate(
-    async ({ method, path, body }) => {
-      const user = JSON.parse(localStorage.getItem('user') || '{}')
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (user?.id) headers['New-Api-User'] = String(user.id)
-      const res = await fetch(path, {
-        method,
-        headers,
-        body: body ? JSON.stringify(body) : undefined,
-      })
-      let j: any = null
-      try { j = await res.json() } catch {}
-      return { status: res.status, json: j }
-    },
-    { method, path, body },
-  )
+async function apiCall(page: Page, method: string, path: string, body?: unknown, proof?: string) {
+  let authorization = sessions.get(page)
+  if (!authorization) {
+    authorization = await dashboardBearer(page, DEFAULT_BASE)
+    sessions.set(page, authorization)
+  }
+  const response = await page.request.fetch(DEFAULT_BASE + path, {
+    method, data: body,
+    headers: { authorization, ...(proof ? { 'X-Security-Proof': proof } : {}) },
+  })
+  const json = await response.json()
+  expect(response.status(), method + ' ' + path).toBe(200)
+  expect(json.success, method + ' ' + path + ' ' + json.message).toBe(true)
+  return json
 }
 
 test.describe('CRUD flows (admin, via default UI origin)', () => {
   test.use({ storageState: statePath('default', 'root') })
 
-  const created: { path: string; id: any }[] = []
+  test.describe.configure({ mode: 'serial' })
 
   test('create channel/token/user/redemption + verify rows + setting toggle', async ({ page }) => {
-    await page.goto(DEFAULT_BASE + '/', { waitUntil: 'domcontentloaded' })
-
     // ---- Channel ----
     {
       const name = `${TAG}_chan`
-      const r = await apiCall(page, 'POST', '/api/channel/', {
+      await apiCall(page, 'POST', '/api/channel/', {
         mode: 'single',
         channel: {
           name, type: 1, key: 'sk-e2e-dummy', base_url: 'http://127.0.0.1:18080',
@@ -49,62 +44,54 @@ test.describe('CRUD flows (admin, via default UI origin)', () => {
           model_mapping: '', status_code_mapping: '', setting: '',
         },
       })
-      const ok = r.status < 500 && r.json?.success === true
-      rec({ ui: 'backend', flow: 'channel.create', ok, detail: `status=${r.status} msg=${r.json?.message || ''} name=${name}` })
-      expect.soft(ok, `channel create: ${JSON.stringify(r.json)}`).toBeTruthy()
+      rec({ ui: 'backend', flow: 'channel.create', ok: true, detail: name })
     }
 
     // ---- Token ----
     {
       const name = `${TAG}_tok`
-      const r = await apiCall(page, 'POST', '/api/token/', {
+      await apiCall(page, 'POST', '/api/token/', {
         name, remain_quota: 500000, expired_time: -1, unlimited_quota: true,
         model_limits_enabled: false, model_limits: '', allow_ips: '', group: '',
       })
-      const ok = r.status < 500 && r.json?.success === true
-      rec({ ui: 'backend', flow: 'token.create', ok, detail: `status=${r.status} msg=${r.json?.message || ''} name=${name}` })
-      expect.soft(ok, `token create: ${JSON.stringify(r.json)}`).toBeTruthy()
+      rec({ ui: 'backend', flow: 'token.create', ok: true, detail: name })
     }
 
     // ---- User ----
     {
       const username = `${TAG}_usr`
-      const r = await apiCall(page, 'POST', '/api/user/', {
-        username, password: 'Test1234!', display_name: username,
+      await apiCall(page, 'POST', '/api/user/', {
+        username, password: 'Test1234!', display_name: username, role: 1,
       })
-      const ok = r.status < 500 && r.json?.success === true
-      rec({ ui: 'backend', flow: 'user.create', ok, detail: `status=${r.status} msg=${r.json?.message || ''} name=${username}` })
-      expect.soft(ok, `user create: ${JSON.stringify(r.json)}`).toBeTruthy()
+      rec({ ui: 'backend', flow: 'user.create', ok: true, detail: username })
     }
 
     // ---- Redemption ----
     {
       const name = `${TAG}_rdm`
-      const r = await apiCall(page, 'POST', '/api/redemption/', { name, quota: 100000, count: 1 })
-      const ok = r.status < 500 && r.json?.success === true
-      rec({ ui: 'backend', flow: 'redemption.create', ok, detail: `status=${r.status} msg=${r.json?.message || ''} name=${name}` })
-      expect.soft(ok, `redemption create: ${JSON.stringify(r.json)}`).toBeTruthy()
+      await apiCall(page, 'POST', '/api/redemption/', { name, quota: 100000, count: 1 })
+      rec({ ui: 'backend', flow: 'redemption.create', ok: true, detail: name })
     }
 
     // ---- Setting toggle (read option list, flip a boolean, restore) ----
     {
-      const list = await apiCall(page, 'GET', '/api/option/')
-      let ok = false
-      let detail = `status=${list.status}`
-      const opts: any[] = list.json?.data || []
-      const target = opts.find((o) => o.key === 'DataExportEnabled') || opts.find((o) => /Enabled$/.test(o.key) && (o.value === 'true' || o.value === 'false'))
-      if (target) {
-        const orig = target.value
-        const flipped = orig === 'true' ? 'false' : 'true'
-        const put = await apiCall(page, 'PUT', '/api/option/', { key: target.key, value: flipped })
-        const restore = await apiCall(page, 'PUT', '/api/option/', { key: target.key, value: orig })
-        ok = put.json?.success === true && restore.json?.success === true
-        detail = `key=${target.key} ${orig}->${flipped}->restore put=${put.json?.success} restore=${restore.json?.success}`
-      } else {
-        detail += ' no toggleable option found'
+      const scope = 'content.dashboard'
+      const key = 'DataExportEnabled'
+      const read = async () => {
+        const list = await apiCall(page, 'GET', '/api/option/?scope=' + scope)
+        return list.data.find((o: { key: string }) => o.key === key)?.value
       }
-      rec({ ui: 'backend', flow: 'setting.toggle', ok, detail })
-      expect.soft(ok, `setting toggle: ${detail}`).toBeTruthy()
+      const original = await read()
+      expect(['true', 'false']).toContain(original)
+      const flipped = original === 'true' ? 'false' : 'true'
+      try {
+        await apiCall(page, 'PUT', '/api/option/', { key, scope, value: flipped })
+        expect(await read()).toBe(flipped)
+      } finally {
+        await apiCall(page, 'PUT', '/api/option/', { key, scope, value: original })
+        expect(await read()).toBe(original)
+      }
+      rec({ ui: 'backend', flow: 'setting.toggle', ok: true, detail: key })
     }
   })
 
@@ -118,11 +105,8 @@ test.describe('CRUD flows (admin, via default UI origin)', () => {
     ]
     for (const [route, needle] of checks) {
       await page.goto(DEFAULT_BASE + route, { waitUntil: 'domcontentloaded' })
-      await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => {})
-      await page.waitForTimeout(800)
-      const found = await page.getByText(needle, { exact: false }).count().catch(() => 0)
-      rec({ ui: 'default', flow: `list.row ${route}`, ok: found > 0, detail: `needle=${needle} found=${found}` })
-      expect.soft(found > 0, `default ${route} should show ${needle}`).toBeTruthy()
+      await expect(page.getByText(needle, { exact: true }).first()).toBeVisible()
+      rec({ ui: 'default', flow: 'list.row ' + route, ok: true, detail: needle })
     }
   })
 })
@@ -148,32 +132,41 @@ test.describe('CRUD verify in classic UI', () => {
   })
 })
 
-// Cleanup created rows (best-effort, via search + delete)
+// Delete the exact rows owned by this run and verify each API response.
 test.describe('CRUD cleanup', () => {
   test.use({ storageState: statePath('default', 'root') })
   test('delete e2e-created rows', async ({ page }) => {
-    await page.goto(DEFAULT_BASE + '/', { waitUntil: 'domcontentloaded' })
     const results: string[] = []
 
     async function searchDelete(searchPath: string, delPathFn: (id: any) => string, needle: string, label: string) {
       const r = await apiCall(page, 'GET', searchPath)
-      const items: any[] = r.json?.data?.items || r.json?.data?.records || r.json?.data || []
+      const items: any[] = r.data.items
       const arr = Array.isArray(items) ? items : []
       let deleted = 0
       for (const it of arr) {
         const nm = it.name || it.username || ''
-        if (typeof nm === 'string' && nm.includes(needle) && it.id != null) {
-          const d = await apiCall(page, 'DELETE', delPathFn(it.id))
-          if (d.status < 500) deleted++
+        if (nm === needle && it.id != null) {
+          let proof: string | undefined
+          if (label === 'user') {
+            const verify = await apiCall(page, 'POST', '/api/verify', {
+              scope: 'admin.user.delete', method: 'password', password: CREDS.root.password,
+              context: { user_id: it.id },
+            })
+            proof = verify.data.proof_token
+            expect(Boolean(proof)).toBe(true)
+          }
+          await apiCall(page, 'DELETE', delPathFn(it.id), undefined, proof)
+          deleted++
         }
       }
+      expect.soft(deleted, label + ' exact fixture row').toBe(1)
       results.push(`${label}:${deleted}`)
     }
 
-    await searchDelete(`/api/channel/search?keyword=${TAG}`, (id) => `/api/channel/${id}`, `${TAG}_chan`, 'channel')
-    await searchDelete(`/api/token/search?keyword=${TAG}`, (id) => `/api/token/${id}`, `${TAG}_tok`, 'token')
-    await searchDelete(`/api/user/search?keyword=${TAG}`, (id) => `/api/user/${id}`, `${TAG}_usr`, 'user')
-    await searchDelete(`/api/redemption/search?keyword=${TAG}`, (id) => `/api/redemption/${id}`, `${TAG}_rdm`, 'redemption')
+    await searchDelete(`/api/channel/search?keyword=${TAG}_chan`, (id) => `/api/channel/${id}`, `${TAG}_chan`, 'channel')
+    await searchDelete(`/api/token/search?keyword=${TAG}_tok`, (id) => `/api/token/${id}`, `${TAG}_tok`, 'token')
+    await searchDelete(`/api/user/search?keyword=${TAG}_usr`, (id) => `/api/user/${id}`, `${TAG}_usr`, 'user')
+    await searchDelete(`/api/redemption/search?keyword=${TAG}_rdm`, (id) => `/api/redemption/${id}`, `${TAG}_rdm`, 'redemption')
 
     rec({ ui: 'backend', flow: 'cleanup', ok: true, detail: results.join(' ') })
   })

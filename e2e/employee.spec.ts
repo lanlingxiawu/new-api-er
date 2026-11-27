@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test'
+import { test, expect } from './lib/session'
 import fs from 'node:fs'
 import { smoke } from './lib/smoke'
 import {
@@ -42,15 +42,14 @@ test.describe('employee default', () => {
   })
 
   test('emp default sees own commission numbers (API via session)', async ({ page }) => {
-    await page.goto(DEFAULT_BASE + '/commission', { waitUntil: 'domcontentloaded' })
-    const data = await page.evaluate(async () => {
-      const user = JSON.parse(localStorage.getItem('user') || '{}')
-      const res = await fetch('/api/user/employee/commission/summary', {
-        headers: { 'New-Api-User': String(user.id) },
-      })
-      return await res.json()
-    })
-    const d = data?.data || {}
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.url().split('?')[0] === DEFAULT_BASE + '/api/user/employee/commission/summary'),
+      page.goto(DEFAULT_BASE + '/commission'),
+    ])
+    expect(response.status()).toBe(200)
+    const data = await response.json()
+    expect(data.success).toBe(true)
+    const d = data.data
     rec('employee.jsonl', {
       ui: 'default', check: 'commission_summary', ok: data?.success === true,
       commission_total_quota: d.commission_total_quota,

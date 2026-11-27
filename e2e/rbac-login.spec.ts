@@ -62,6 +62,7 @@ test.describe('rbac common blocked from admin', () => {
       })
       expect.soft(leak, `default common LEAK on ${route}: ${body.slice(0, 120)}`).toBeFalsy()
     }
+    await ctx.storageState({ path: statePath('default', 'common') })
     await ctx.close()
   })
 
