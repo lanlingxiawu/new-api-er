@@ -124,7 +124,7 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 			return relayChannel && !pluginChannel
 		}
 		// Ordinary channels and matching plugin channels compete using the same
-		// group, priority, weight, affinity, and pin rules. Unrelated type-61
+		// group, priority, weight, affinity, and pin rules. Unrelated type-62
 		// plugins cannot execute this endpoint unless their relay routes do.
 		return relayChannel || pluginChannel
 	case dto.FilterResponsesWebSocket:
