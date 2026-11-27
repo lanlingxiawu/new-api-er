@@ -31,19 +31,6 @@ import type { OperationsSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 
 const OPERATIONS_SECTIONS = [
-  // xiugai 添加号池节点功能
-  {
-    id: 'node-control',
-    titleKey: 'Node Control Service',
-    build: (settings: OperationsSettings) => (
-      <NodeControlServiceSection
-        defaultValues={{
-          NodeControlServiceUrl: settings.NodeControlServiceUrl,
-        }}
-      />
-    ),
-  },
-  // end
   {
     id: 'behavior',
     titleKey: 'System Behavior',
@@ -53,63 +40,6 @@ const OPERATIONS_SECTIONS = [
           DefaultCollapseSidebar: settings.DefaultCollapseSidebar,
           DemoSiteEnabled: settings.DemoSiteEnabled,
           SelfUseModeEnabled: settings.SelfUseModeEnabled,
-        }}
-      />
-    ),
-  },
-  {
-    id: 'alerts',
-    titleKey: 'Model performance metrics',
-    build: (settings: OperationsSettings) => (
-      <MonitoringSettingsSection
-        defaultValues={{
-          'perf_metrics_setting.enabled':
-            settings['perf_metrics_setting.enabled'] ?? true,
-          'perf_metrics_setting.flush_interval':
-            settings['perf_metrics_setting.flush_interval'] ?? 5,
-          'perf_metrics_setting.bucket_time':
-            settings['perf_metrics_setting.bucket_time'] ?? 'hour',
-          'perf_metrics_setting.retention_days':
-            settings['perf_metrics_setting.retention_days'] ?? 0,
-        }}
-      />
-    ),
-  },
-  {
-    id: 'email',
-    titleKey: 'Email & Notifications',
-    build: (settings: OperationsSettings) => (
-      <EmailSettingsSection
-        defaultValues={{
-          QuotaRemindEnabled: settings.QuotaRemindEnabled,
-          QuotaRemindThreshold: settings.QuotaRemindThreshold,
-          EmailProvider: settings.EmailProvider,
-          ResendApiKey: settings.ResendApiKey,
-          ResendKeyConfigured: settings.ResendKeyConfigured,
-          ResendFrom: settings.ResendFrom,
-          SMTPServer: settings.SMTPServer,
-          SMTPPort: settings.SMTPPort,
-          SMTPAccount: settings.SMTPAccount,
-          SMTPFrom: settings.SMTPFrom,
-          SMTPToken: settings.SMTPToken,
-          SMTPSSLEnabled: settings.SMTPSSLEnabled,
-          SMTPStartTLSEnabled: settings.SMTPStartTLSEnabled,
-          SMTPInsecureSkipVerify: settings.SMTPInsecureSkipVerify,
-          SMTPForceAuthLogin: settings.SMTPForceAuthLogin,
-        }}
-      />
-    ),
-  },
-  {
-    id: 'worker',
-    titleKey: 'Worker Proxy',
-    build: (settings: OperationsSettings) => (
-      <WorkerSettingsSection
-        defaultValues={{
-          WorkerUrl: settings.WorkerUrl,
-          WorkerValidKey: settings.WorkerValidKey,
-          WorkerAllowHttpImageRequestEnabled:
-            settings.WorkerAllowHttpImageRequestEnabled,
         }}
       />
     ),
@@ -158,6 +88,49 @@ const OPERATIONS_SECTIONS = [
     ),
   },
   {
+    id: 'email',
+    titleKey: 'Email & Notifications',
+    build: (settings: OperationsSettings) => (
+      <EmailSettingsSection
+        defaultValues={{
+          QuotaRemindEnabled: settings.QuotaRemindEnabled,
+          QuotaRemindThreshold: settings.QuotaRemindThreshold,
+          EmailProvider: settings.EmailProvider,
+          ResendApiKey: settings.ResendApiKey,
+          ResendKeyConfigured: settings.ResendKeyConfigured,
+          ResendFrom: settings.ResendFrom,
+          SMTPServer: settings.SMTPServer,
+          SMTPPort: settings.SMTPPort,
+          SMTPAccount: settings.SMTPAccount,
+          SMTPFrom: settings.SMTPFrom,
+          SMTPToken: settings.SMTPToken,
+          SMTPSSLEnabled: settings.SMTPSSLEnabled,
+          SMTPStartTLSEnabled: settings.SMTPStartTLSEnabled,
+          SMTPInsecureSkipVerify: settings.SMTPInsecureSkipVerify,
+          SMTPForceAuthLogin: settings.SMTPForceAuthLogin,
+        }}
+      />
+    ),
+  },
+  {
+    id: 'alerts',
+    titleKey: 'Model performance metrics',
+    build: (settings: OperationsSettings) => (
+      <MonitoringSettingsSection
+        defaultValues={{
+          'perf_metrics_setting.enabled':
+            settings['perf_metrics_setting.enabled'] ?? true,
+          'perf_metrics_setting.flush_interval':
+            settings['perf_metrics_setting.flush_interval'] ?? 5,
+          'perf_metrics_setting.bucket_time':
+            settings['perf_metrics_setting.bucket_time'] ?? 'hour',
+          'perf_metrics_setting.retention_days':
+            settings['perf_metrics_setting.retention_days'] ?? 0,
+        }}
+      />
+    ),
+  },
+  {
     id: 'performance',
     titleKey: 'Performance',
     build: (settings: OperationsSettings) => (
@@ -189,6 +162,33 @@ const OPERATIONS_SECTIONS = [
       />
     ),
   },
+  {
+    id: 'worker',
+    titleKey: 'Worker Proxy',
+    build: (settings: OperationsSettings) => (
+      <WorkerSettingsSection
+        defaultValues={{
+          WorkerUrl: settings.WorkerUrl,
+          WorkerValidKey: settings.WorkerValidKey,
+          WorkerAllowHttpImageRequestEnabled:
+            settings.WorkerAllowHttpImageRequestEnabled,
+        }}
+      />
+    ),
+  },
+  // xiugai 添加号池节点功能
+  {
+    id: 'node-control',
+    titleKey: 'Node Control Service',
+    build: (settings: OperationsSettings) => (
+      <NodeControlServiceSection
+        defaultValues={{
+          NodeControlServiceUrl: settings.NodeControlServiceUrl,
+        }}
+      />
+    ),
+  },
+  // end
   {
     id: 'update-checker',
     titleKey: 'System maintenance',

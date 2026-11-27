@@ -19,13 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import type { TFunction } from 'i18next'
 import {
   Box,
-  Route,
   CreditCard,
+  Database,
   Layout,
+  Route,
   Settings,
   Shield,
   ShieldAlert,
-  SlidersHorizontal,
   Wrench,
 } from 'lucide-react'
 
@@ -41,17 +41,48 @@ import { getSystemTuningSectionNavItems } from '@/features/system-settings/syste
 
 import type { NavGroup, SidebarBadges, SidebarView } from '../types'
 
+type SectionNavItem = {
+  title: string
+  url: string
+  badge?: string
+}
+
+function pickSectionItems(
+  catalog: Map<string, SectionNavItem>,
+  urls: readonly string[]
+): SectionNavItem[] {
+  return urls
+    .map((url) => catalog.get(url))
+    .filter((item): item is SectionNavItem => Boolean(item))
+}
+
 /**
  * Sidebar nav groups for the System Settings nested view.
  *
- * Kept as a single group because the workspace title in the sidebar
- * header already provides top-level context — the inner group label
- * scopes the items as "administration" actions.
+ * Sections are grouped by user-facing domain rather than backend storage group.
+ * Every item keeps its original `/system-settings/<group>/<section>` URL so
+ * route guards, deep links, and Casbin `system_settings.<group>.<section>`
+ * permissions remain 100% compatible.
  */
 function getSystemSettingsNavGroups(
   t: TFunction,
   badges: SidebarBadges
 ): NavGroup[] {
+  const allItems: SectionNavItem[] = [
+    ...getSiteSectionNavItems(t),
+    ...getAuthSectionNavItems(t),
+    ...getBillingSectionNavItems(t, {
+      'model-pricing': badges.modelPricing,
+    }),
+    ...getModelsSectionNavItems(t),
+    ...getPolicySectionNavItems(t),
+    ...getSecuritySectionNavItems(t),
+    ...getContentSectionNavItems(t),
+    ...getOperationsSectionNavItems(t),
+    ...getSystemTuningSectionNavItems(t),
+  ]
+  const byUrl = new Map(allItems.map((item) => [item.url, item]))
+
   return [
     {
       id: 'system-administration',
@@ -60,50 +91,114 @@ function getSystemSettingsNavGroups(
         {
           title: t('Site & Branding'),
           icon: Settings,
-          items: getSiteSectionNavItems(t),
+          items: pickSectionItems(byUrl, [
+            '/system-settings/site/system-info',
+            '/system-settings/operations/behavior',
+            '/system-settings/site/header-navigation',
+            '/system-settings/site/sidebar-modules',
+            '/system-settings/site/notice',
+          ]),
+        },
+        {
+          title: t('Console Content'),
+          icon: Layout,
+          items: pickSectionItems(byUrl, [
+            '/system-settings/content/dashboard',
+            '/system-settings/content/announcements',
+            '/system-settings/content/api-info',
+            '/system-settings/content/faq',
+            '/system-settings/content/uptime-kuma',
+            '/system-settings/content/chat',
+          ]),
         },
         {
           title: t('Authentication'),
           icon: Shield,
-          items: getAuthSectionNavItems(t),
+          items: pickSectionItems(byUrl, [
+            '/system-settings/auth/basic-auth',
+            '/system-settings/auth/passkey',
+            '/system-settings/auth/oauth',
+            '/system-settings/auth/custom-oauth',
+            '/system-settings/auth/bot-protection',
+            '/system-settings/auth/login-protection',
+            '/system-settings/system-tuning/login-session-policy',
+          ]),
+        },
+        {
+          title: t('Security & Limits'),
+          icon: ShieldAlert,
+          items: pickSectionItems(byUrl, [
+            '/system-settings/security/rate-limit',
+            '/system-settings/system-tuning/gateway-rate-limit',
+            '/system-settings/security/token-limits',
+            '/system-settings/security/ssrf',
+          ]),
+        },
+        {
+          title: t('Models'),
+          icon: Box,
+          items: pickSectionItems(byUrl, [
+            '/system-settings/models/global',
+            '/system-settings/models/claude',
+            '/system-settings/models/gemini',
+            '/system-settings/models/grok',
+            '/system-settings/content/drawing',
+            '/system-settings/models/model-deployment',
+          ]),
+        },
+        {
+          title: t('Request policies'),
+          icon: Route,
+          items: pickSectionItems(byUrl, [
+            '/system-settings/request-policies/routing',
+            '/system-settings/system-tuning/group-retry-times',
+            '/system-settings/system-tuning/relay-timeout',
+            '/system-settings/request-policies/health',
+            '/system-settings/request-policies/filtering',
+            '/system-settings/system-tuning/relay-error-display',
+          ]),
         },
         {
           title: t('Billing & Payment'),
           icon: CreditCard,
           badge: badges.modelPricing,
-          items: getBillingSectionNavItems(t, {
-            'model-pricing': badges.modelPricing,
-          }),
+          items: pickSectionItems(byUrl, [
+            '/system-settings/billing/quota',
+            '/system-settings/billing/currency',
+            '/system-settings/billing/model-pricing',
+            '/system-settings/billing/group-pricing',
+            '/system-settings/billing/payment',
+            '/system-settings/billing/checkin',
+            '/system-settings/system-tuning/export-settings',
+          ]),
         },
         {
-          title: t('Models'),
-          icon: Box,
-          items: getModelsSectionNavItems(t),
+          title: t('Logs & Data Pipelines'),
+          icon: Database,
+          items: pickSectionItems(byUrl, [
+            '/system-settings/operations/logs',
+            '/system-settings/operations/request-log',
+            '/system-settings/system-tuning/log-export',
+            '/system-settings/system-tuning/log-query',
+            '/system-settings/system-tuning/relay-log-pipeline',
+            '/system-settings/system-tuning/ledger-detail',
+            '/system-settings/system-tuning/settlement-guard',
+            '/system-settings/system-tuning/ledger-pipeline',
+            '/system-settings/system-tuning/fallback-backfill',
+          ]),
         },
         {
-          title: t('Request policies'),
-          icon: Route,
-          items: getPolicySectionNavItems(t),
-        },
-        {
-          title: t('Security & Limits'),
-          icon: ShieldAlert,
-          items: getSecuritySectionNavItems(t),
-        },
-        {
-          title: t('Console Content'),
-          icon: Layout,
-          items: getContentSectionNavItems(t),
-        },
-        {
-          title: t('Operations'),
+          title: t('Operations & Infrastructure'),
           icon: Wrench,
-          items: getOperationsSectionNavItems(t),
-        },
-        {
-          title: t('Runtime Parameters'),
-          icon: SlidersHorizontal,
-          items: getSystemTuningSectionNavItems(t),
+          items: pickSectionItems(byUrl, [
+            '/system-settings/operations/email',
+            '/system-settings/operations/alerts',
+            '/system-settings/operations/performance',
+            '/system-settings/system-tuning/database-pool',
+            '/system-settings/operations/worker',
+            '/system-settings/operations/node-control',
+            '/system-settings/operations/update-checker',
+          ]),
         },
       ],
     },

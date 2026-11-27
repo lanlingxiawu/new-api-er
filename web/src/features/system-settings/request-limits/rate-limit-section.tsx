@@ -124,7 +124,7 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   }
 
   return (
-    <SettingsSection title={t('Rate Limiting')}>
+    <SettingsSection title={t('Model Rate Limiting')}>
       <Form {...form}>
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions

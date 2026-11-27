@@ -88,6 +88,44 @@ describe('system settings section registry', () => {
     expect(SYSTEM_SETTINGS_SECTIONS['system-tuning']).toContain('relay-timeout')
   })
 
+  it('groups similar settings together across the 9 visual categories', () => {
+    const categories = SYSTEM_SETTINGS_VIEW.getNavGroups(i18next.t, {})
+      .flatMap((group) => group.items)
+      .map((item) => ({
+        title: item.title,
+        urls: (item.items ?? []).map((child) => String(child.url)),
+      }))
+    expect(categories.map((c) => c.title)).toEqual([
+      'Site & Branding',
+      'Console Content',
+      'Authentication',
+      'Security & Limits',
+      'Models',
+      'Request policies',
+      'Billing & Payment',
+      'Logs & Data Pipelines',
+      'Operations & Infrastructure',
+    ])
+    const byTitle = new Map(categories.map((c) => [c.title, c.urls]))
+    expect(byTitle.get('Authentication')).toContain(
+      '/system-settings/system-tuning/login-session-policy'
+    )
+    expect(byTitle.get('Security & Limits')).toEqual([
+      '/system-settings/security/rate-limit',
+      '/system-settings/system-tuning/gateway-rate-limit',
+      '/system-settings/security/token-limits',
+      '/system-settings/security/ssrf',
+    ])
+    expect(byTitle.get('Request policies')).toEqual([
+      '/system-settings/request-policies/routing',
+      '/system-settings/system-tuning/group-retry-times',
+      '/system-settings/system-tuning/relay-timeout',
+      '/system-settings/request-policies/health',
+      '/system-settings/request-policies/filtering',
+      '/system-settings/system-tuning/relay-error-display',
+    ])
+  })
+
   it.each(
     SYSTEM_SETTINGS_GROUPS.flatMap((group) =>
       SYSTEM_SETTINGS_SECTIONS[group].map(

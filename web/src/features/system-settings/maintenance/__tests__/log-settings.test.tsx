@@ -49,6 +49,7 @@ async function renderSettings() {
         routePath='/test'
         group='operations'
         defaultSection='logs'
+        interactiveReadOnlySections={['logs']}
         defaultSettings={{
           LogConsumeEnabled: true,
           auditRetentionDays: 180,
@@ -169,6 +170,7 @@ test('log maintenance audit cleanup confirms its global scope, uses the existing
     }
   })
   await renderSettings()
+  await user.click(screen.getByRole('tab', { name: 'Cleanup & Log Files' }))
   const audit = screen.getByRole('group', { name: 'Clean audit logs' })
   const clean = within(audit).getByRole('button', { name: 'Clean audit logs' })
   await waitFor(() => expect(clean).toBeEnabled())
@@ -215,6 +217,7 @@ test('log maintenance audit cleanup confirms its global scope, uses the existing
 test.each([true, false])(
   'audit and history cleanup share page edit access: %s',
   async (canEdit) => {
+    const user = userEvent.setup()
     useAuthStore.getState().auth.setUser({
       id: 19,
       username: 'log-maintainer',
@@ -229,6 +232,7 @@ test.each([true, false])(
     const retention = screen.getByRole('spinbutton', { name: 'Keep finished tasks for (days)' })
     if (canEdit) expect(retention).toBeEnabled()
     else expect(retention).toBeDisabled()
+    await user.click(screen.getByRole('tab', { name: 'Cleanup & Log Files' }))
     const history = screen.getByRole('button', { name: 'Clean logs' })
     const audit = screen.getByRole('button', { name: 'Clean audit logs' })
     if (canEdit) {
@@ -237,7 +241,7 @@ test.each([true, false])(
     } else {
       expect(history).toBeDisabled()
       expect(audit).toBeDisabled()
-      await userEvent.click(audit)
+      await user.click(audit)
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
     }
   }
@@ -247,6 +251,7 @@ test('revoking log edit permission closes an open cleanup confirmation', async (
   const user = userEvent.setup()
   const post = vi.spyOn(api, 'post')
   await renderSettings()
+  await user.click(screen.getByRole('tab', { name: 'Cleanup & Log Files' }))
   const clean = screen.getByRole('button', { name: 'Clean audit logs' })
   await waitFor(() => expect(clean).toBeEnabled())
   await user.click(clean)
@@ -265,6 +270,7 @@ test('revoking log edit permission closes an open cleanup confirmation', async (
   })
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: 'Cleanup & Log Files' }))
   expect(
     screen.getByRole('button', { name: 'Clean audit logs' })
   ).toBeDisabled()
@@ -274,6 +280,7 @@ test('revoking log edit permission closes an open cleanup confirmation', async (
 test.each([undefined, 'usage', 'audit'] as const)(
   'cleanup progress stays in its own section through completion (scope=%s)',
   async (scope) => {
+    const user = userEvent.setup()
     const auditTask = scope === 'audit'
     const task = {
       task_id: 'current-cleanup',
@@ -305,6 +312,7 @@ test.each([undefined, 'usage', 'audit'] as const)(
       return { data: { success: true, data: null } }
     })
     await renderSettings()
+    await user.click(screen.getByRole('tab', { name: 'Cleanup & Log Files' }))
     const current = screen.getByRole('group', {
       name: auditTask ? 'Clean audit logs' : 'Clean history logs',
     })
@@ -364,8 +372,9 @@ test('a failed cleanup progress request can be retried without starting a deleti
   )
 })
 
-test('the page shows log maintenance modules in order with inline audit controls', async () => {
-  await renderSettings()
+test('the page separates recording settings and cleanup tools into two tabs and preserves draft edits', async () => {
+  const user = userEvent.setup()
+  const days = await renderSettings()
 
   expect(
     screen.getAllByRole('heading', { level: 4 }).map((h) => h.textContent)
@@ -373,10 +382,8 @@ test('the page shows log maintenance modules in order with inline audit controls
     'Log recording',
     'Log search and export',
     'System task records',
-    'Clean history logs',
-    'Clean audit logs',
-    'Server Log Management',
   ])
+  expect(screen.getByRole('button', { name: 'Save Changes' })).toBeVisible()
   const recording = screen.getByRole('group', { name: 'Log recording' })
   expect(within(recording).getAllByRole('switch')).toHaveLength(1)
   expect(
@@ -397,6 +404,13 @@ test('the page shows log maintenance modules in order with inline audit controls
       name: 'Keep finished tasks for (days)',
     })
   ).toHaveValue(30)
+
+  fireEvent.change(days, { target: { value: '120' } })
+  await user.click(screen.getByRole('tab', { name: 'Cleanup & Log Files' }))
+
+  expect(
+    screen.queryByRole('button', { name: 'Save Changes' })
+  ).not.toBeInTheDocument()
   const cleanup = screen.getByRole('group', { name: 'Clean history logs' })
   expect(
     within(cleanup).getByRole('button', { name: 'Clean logs' })
@@ -412,6 +426,9 @@ test('the page shows log maintenance modules in order with inline audit controls
   expect(
     await within(server).findByRole('button', { name: 'Clean Up Log Files' })
   ).toBeVisible()
+
+  await user.click(screen.getByRole('tab', { name: 'Recording & Retention' }))
+  expect(days).toHaveValue(120)
 })
 
 test('confirming a history cleanup starts the task and shows its progress in that module', async () => {
@@ -427,6 +444,7 @@ test('confirming a history cleanup starts the task and shows its progress in tha
     },
   })
   await renderSettings()
+  await user.click(screen.getByRole('tab', { name: 'Cleanup & Log Files' }))
   const cleanup = screen.getByRole('group', { name: 'Clean history logs' })
 
   await user.click(within(cleanup).getByRole('button', { name: 'Clean logs' }))

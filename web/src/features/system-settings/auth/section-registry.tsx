@@ -27,16 +27,6 @@ import { PasskeySection } from './passkey-section'
 
 const AUTH_SECTIONS = [
   {
-    id: 'login-protection',
-    titleKey: 'Login failure protection',
-    build: (settings: AuthSettings) => (
-      <LoginProtectionSection
-        enabled={settings['login_protection_setting.enabled']}
-        maxFailures={settings['login_protection_setting.max_failures']}
-      />
-    ),
-  },
-  {
     id: 'basic-auth',
     titleKey: 'Basic Authentication',
     build: (settings: AuthSettings) => (
@@ -49,6 +39,29 @@ const AUTH_SECTIONS = [
           EmailDomainRestrictionEnabled: settings.EmailDomainRestrictionEnabled,
           EmailAliasRestrictionEnabled: settings.EmailAliasRestrictionEnabled,
           EmailDomainWhitelist: settings.EmailDomainWhitelist,
+        }}
+      />
+    ),
+  },
+  {
+    id: 'passkey',
+    titleKey: 'Passkey Authentication',
+    build: (settings: AuthSettings) => (
+      <PasskeySection
+        defaultValues={{
+          'passkey.enabled': settings['passkey.enabled'],
+          'passkey.rp_display_name': settings['passkey.rp_display_name'],
+          'passkey.rp_id': settings['passkey.rp_id'],
+          'passkey.legacy_rp_ids': settings['passkey.legacy_rp_ids'],
+          'passkey.origins': settings['passkey.origins'],
+          'passkey.allow_insecure_origin':
+            settings['passkey.allow_insecure_origin'],
+          'passkey.user_verification': settings['passkey.user_verification'] as
+            | 'required'
+            | 'preferred'
+            | 'discouraged',
+          'passkey.attachment_preference':
+            settings['passkey.attachment_preference'],
         }}
       />
     ),
@@ -91,26 +104,10 @@ const AUTH_SECTIONS = [
     ),
   },
   {
-    id: 'passkey',
-    titleKey: 'Passkey Authentication',
+    id: 'custom-oauth',
+    titleKey: 'Custom OAuth',
     build: (settings: AuthSettings) => (
-      <PasskeySection
-        defaultValues={{
-          'passkey.enabled': settings['passkey.enabled'],
-          'passkey.rp_display_name': settings['passkey.rp_display_name'],
-          'passkey.rp_id': settings['passkey.rp_id'],
-          'passkey.legacy_rp_ids': settings['passkey.legacy_rp_ids'],
-          'passkey.origins': settings['passkey.origins'],
-          'passkey.allow_insecure_origin':
-            settings['passkey.allow_insecure_origin'],
-          'passkey.user_verification': settings['passkey.user_verification'] as
-            | 'required'
-            | 'preferred'
-            | 'discouraged',
-          'passkey.attachment_preference':
-            settings['passkey.attachment_preference'],
-        }}
-      />
+      <CustomOAuthSection serverAddress={settings.ServerAddress} />
     ),
   },
   {
@@ -127,10 +124,13 @@ const AUTH_SECTIONS = [
     ),
   },
   {
-    id: 'custom-oauth',
-    titleKey: 'Custom OAuth',
+    id: 'login-protection',
+    titleKey: 'Login failure protection',
     build: (settings: AuthSettings) => (
-      <CustomOAuthSection serverAddress={settings.ServerAddress} />
+      <LoginProtectionSection
+        enabled={settings['login_protection_setting.enabled']}
+        maxFailures={settings['login_protection_setting.max_failures']}
+      />
     ),
   },
 ] as const

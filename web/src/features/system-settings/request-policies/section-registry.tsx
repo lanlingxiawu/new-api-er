@@ -24,6 +24,20 @@ import { RoutingPolicySection } from './routing-section'
 
 const POLICY_SECTIONS = [
   {
+    id: 'routing',
+    titleKey: 'Sessions and retries',
+    build: (settings: RequestPolicySettings) => (
+      <RoutingPolicySection settings={settings} />
+    ),
+  },
+  {
+    id: 'health',
+    titleKey: 'Channel health',
+    build: (settings: RequestPolicySettings) => (
+      <ChannelHealthSection defaultValues={settings} />
+    ),
+  },
+  {
     id: 'filtering',
     titleKey: 'Request checks',
     build: (settings: RequestPolicySettings) => (
@@ -37,20 +51,6 @@ const POLICY_SECTIONS = [
         }}
         legacyValue={settings['claude_stream_validation_setting.enabled']}
       />
-    ),
-  },
-  {
-    id: 'routing',
-    titleKey: 'Sessions and retries',
-    build: (settings: RequestPolicySettings) => (
-      <RoutingPolicySection settings={settings} />
-    ),
-  },
-  {
-    id: 'health',
-    titleKey: 'Channel health',
-    build: (settings: RequestPolicySettings) => (
-      <ChannelHealthSection defaultValues={settings} />
     ),
   },
 ] as const

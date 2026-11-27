@@ -3369,9 +3369,23 @@ function TiersTab() {
   )
 }
 
-export function Employees() {
+export type EmployeesTabId = 'monthly' | 'employees' | 'tiers' | 'commission'
+
+export function Employees(props?: {
+  activeTab?: EmployeesTabId
+  onTabChange?: (tab: EmployeesTabId) => void
+}) {
   const { t } = useTranslation()
-  const [activeTab, setActiveTab] = useState('monthly')
+  const [localTab, setLocalTab] = useState<EmployeesTabId>(
+    props?.activeTab ?? 'monthly'
+  )
+  const activeTab = props?.activeTab ?? localTab
+  const handleTabChange = (value: string) => {
+    if (!value) return
+    const next = value as EmployeesTabId
+    setLocalTab(next)
+    props?.onTabChange?.(next)
+  }
 
   return (
     <SectionPageLayout>
@@ -3381,10 +3395,10 @@ export function Employees() {
       <SectionPageLayout.Content className='overflow-hidden'>
         <Tabs
           value={activeTab}
-          onValueChange={(value) => value && setActiveTab(value)}
+          onValueChange={handleTabChange}
           className='flex h-full min-h-0 flex-col overflow-hidden'
         >
-          <TabsList className='shrink-0'>
+          <TabsList className='max-w-full shrink-0 flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
             <TabsTrigger value='monthly'>{t('Monthly Stats')}</TabsTrigger>
             <TabsTrigger value='employees'>{t('Employees')}</TabsTrigger>
             <TabsTrigger value='tiers'>{t('Commission Tiers')}</TabsTrigger>

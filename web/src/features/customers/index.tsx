@@ -690,4 +690,4 @@ export function Customers() {
   )
 }
 
-export { LogsTable, StatusBadge }
+export { CustomersTab, LogsTable, QuotaLogsTab, StatusBadge }

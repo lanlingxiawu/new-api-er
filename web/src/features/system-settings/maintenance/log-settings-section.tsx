@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQueryClient } from '@tanstack/react-query'
-import { useEffect, useId, useMemo, useRef } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -36,6 +36,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { handleServerError } from '@/lib/handle-server-error'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -93,6 +94,9 @@ type LogSettingsSectionProps = {
 export function LogSettingsSection(props: LogSettingsSectionProps) {
   const { canEdit } = useSettingsPageAccess()
   const { t } = useTranslation()
+  const [activeTab, setActiveTab] = useState<'recording' | 'cleanup'>(
+    'recording'
+  )
   const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
@@ -230,201 +234,54 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
 
   return (
     <SettingsSection title={t('Log Maintenance')} className='gap-6'>
-      <Form {...form}>
-        <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
-          <SettingsPageFormActions
-            onSave={form.handleSubmit(onSubmit)}
-            isSaving={isSubmitting}
-          />
-          <fieldset
-            disabled={!canEdit || isSubmitting}
-            className='flex min-w-0 flex-col gap-4'
-            data-dirty={Object.keys(dirtyFields).length > 0}
-          >
-            <div
-              role='group'
-              aria-labelledby={recordingTitleId}
-              className='flex min-w-0 flex-col gap-4'
-            >
-              <h4 id={recordingTitleId} className='font-medium'>
-                {t('Log recording')}
-              </h4>
-              <FormField
-                control={form.control}
-                name='LogConsumeEnabled'
-                render={({ field }) => (
-                  <SettingsSwitchItem>
-                    <SettingsSwitchContent>
-                      <FormLabel>{t('Record quota usage')}</FormLabel>
-                      <FormDescription>
-                        {t(
-                          'Track per-request consumption to power usage analytics. Keeping this on increases database writes.'
-                        )}
-                      </FormDescription>
-                    </SettingsSwitchContent>
-                    <FormControl>
-                      <Switch
-                        checked={field.value}
-                        onCheckedChange={field.onChange}
-                      />
-                    </FormControl>
-                    <FormMessage />
-                  </SettingsSwitchItem>
-                )}
-              />
-            </div>
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => {
+          if (value === 'recording' || value === 'cleanup') {
+            setActiveTab(value)
+          }
+        }}
+        className='flex min-w-0 flex-col gap-6'
+      >
+        <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
+          <TabsTrigger value='recording'>
+            {t('Recording & Retention')}
+          </TabsTrigger>
+          <TabsTrigger value='cleanup'>{t('Cleanup & Log Files')}</TabsTrigger>
+        </TabsList>
 
-            <FormField
-              control={form.control}
-              name='auditRetentionDays'
-              render={({ field }) => (
-                <FormItem className='max-w-xs'>
-                  <FormLabel>{t('Audit log retention (days)')}</FormLabel>
-                  <FormControl>
-                    <Input
-                      type='number'
-                      min={0}
-                      max={3650}
-                      {...safeNumberFieldProps(field)}
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t(
-                      'Audit records older than this are removed when the log cleanup task runs. Enter 0 to keep them forever.'
-                    )}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
+        <TabsContent value='recording' keepMounted>
+          <Form {...form}>
+            <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
+              {activeTab === 'recording' && (
+                <SettingsPageFormActions
+                  onSave={form.handleSubmit(onSubmit)}
+                  isSaving={isSubmitting}
+                />
               )}
-            />
-
-            <Separator />
-
-            <div
-              role='group'
-              aria-labelledby={searchTitleId}
-              className='flex min-w-0 flex-col gap-4'
-            >
-              <h4 id={searchTitleId} className='font-medium'>
-                {t('Log search and export')}
-              </h4>
-              <SettingsFormGrid>
-                <FormField
-                  control={form.control}
-                  name='log_setting.user_export_enabled'
-                  render={({ field }) => (
-                    <SettingsSwitchItem>
-                      <SettingsSwitchContent>
-                        <FormLabel>{t('Allow users to export logs')}</FormLabel>
-                        <FormDescription>
-                          {t(
-                            'Users can download their own logs from the usage log page. Administrators can always export.'
-                          )}
-                        </FormDescription>
-                      </SettingsSwitchContent>
-                      <FormControl>
-                        <Switch
-                          checked={field.value}
-                          onCheckedChange={field.onChange}
-                        />
-                      </FormControl>
-                      <FormMessage />
-                    </SettingsSwitchItem>
-                  )}
-                />
-                <FormField
-                  control={form.control}
-                  name='log_setting.max_range_days'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>
-                        {t('Longest log time range (days)')}
-                      </FormLabel>
-                      <FormControl>
-                        <Input
-                          type='number'
-                          min={1}
-                          step={1}
-                          {...safeNumberFieldProps(field)}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t(
-                          'The longest time range a user can view at once in the logs and on the dashboard, and the longest range any export can cover.'
-                        )}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </SettingsFormGrid>
-            </div>
-            {isRoot && (
-              <>
-                <Separator />
-                <SettingsFormGrid>
+              <fieldset
+                disabled={!canEdit || isSubmitting}
+                className='flex min-w-0 flex-col gap-4'
+                data-dirty={Object.keys(dirtyFields).length > 0}
+              >
+                <div
+                  role='group'
+                  aria-labelledby={recordingTitleId}
+                  className='flex min-w-0 flex-col gap-4'
+                >
+                  <h4 id={recordingTitleId} className='font-medium'>
+                    {t('Log recording')}
+                  </h4>
                   <FormField
                     control={form.control}
-                    name='errorLogBatchSize'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Error log batch limit')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            min={1}
-                            max={10000}
-                            step={1}
-                            {...safeNumberFieldProps(field)}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Starts with up to 2000 records and adjusts to this limit. Slower batches are reduced automatically.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name='errorLogBatchTimeoutSec'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          {t('Error log batch timeout (seconds)')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            type='number'
-                            min={1}
-                            max={10}
-                            step={1}
-                            {...safeNumberFieldProps(field)}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'The time limit for scanning, deleting and committing one batch.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                  <FormField
-                    control={form.control}
-                    name='errorLogAutoContinue'
+                    name='LogConsumeEnabled'
                     render={({ field }) => (
                       <SettingsSwitchItem>
                         <SettingsSwitchContent>
-                          <FormLabel>
-                            {t('Automatically continue error log cleanup')}
-                          </FormLabel>
+                          <FormLabel>{t('Record quota usage')}</FormLabel>
                           <FormDescription>
                             {t(
-                              'Continue the same cleanup range when its time slice ends. Stop on errors.'
+                              'Track per-request consumption to power usage analytics. Keeping this on increases database writes.'
                             )}
                           </FormDescription>
                         </SettingsSwitchContent>
@@ -438,69 +295,246 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                       </SettingsSwitchItem>
                     )}
                   />
-                </SettingsFormGrid>
-              </>
-            )}
-            <Separator />
+                </div>
 
-            <div
-              role='group'
-              aria-labelledby={taskHistoryTitleId}
-              className='flex min-w-0 flex-col gap-4'
-            >
-              <h4 id={taskHistoryTitleId} className='font-medium'>
-                {t('System task records')}
-              </h4>
-              <SettingsFormGrid>
                 <FormField
                   control={form.control}
-                  name='system_task_setting.retention_days'
+                  name='auditRetentionDays'
                   render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Keep finished tasks for (days)')}</FormLabel>
+                    <FormItem className='max-w-xs'>
+                      <FormLabel>{t('Audit log retention (days)')}</FormLabel>
                       <FormControl>
                         <Input
                           type='number'
-                          min={1}
-                          step={1}
-                          placeholder='30'
+                          min={0}
+                          max={3650}
                           {...safeNumberFieldProps(field)}
                         />
                       </FormControl>
                       <FormDescription>
                         {t(
-                          'Finished system tasks older than this are deleted automatically every day.'
+                          'Audit records older than this are removed when the log cleanup task runs. Enter 0 to keep them forever.'
                         )}
                       </FormDescription>
                       <FormMessage />
                     </FormItem>
                   )}
                 />
-              </SettingsFormGrid>
-            </div>
+
+                <Separator />
+
+                <div
+                  role='group'
+                  aria-labelledby={searchTitleId}
+                  className='flex min-w-0 flex-col gap-4'
+                >
+                  <h4 id={searchTitleId} className='font-medium'>
+                    {t('Log search and export')}
+                  </h4>
+                  <SettingsFormGrid>
+                    <FormField
+                      control={form.control}
+                      name='log_setting.user_export_enabled'
+                      render={({ field }) => (
+                        <SettingsSwitchItem>
+                          <SettingsSwitchContent>
+                            <FormLabel>
+                              {t('Allow users to export logs')}
+                            </FormLabel>
+                            <FormDescription>
+                              {t(
+                                'Users can download their own logs from the usage log page. Administrators can always export.'
+                              )}
+                            </FormDescription>
+                          </SettingsSwitchContent>
+                          <FormControl>
+                            <Switch
+                              checked={field.value}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </SettingsSwitchItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name='log_setting.max_range_days'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>
+                            {t('Longest log time range (days)')}
+                          </FormLabel>
+                          <FormControl>
+                            <Input
+                              type='number'
+                              min={1}
+                              step={1}
+                              {...safeNumberFieldProps(field)}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t(
+                              'The longest time range a user can view at once in the logs and on the dashboard, and the longest range any export can cover.'
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </SettingsFormGrid>
+                </div>
+                {isRoot && (
+                  <>
+                    <Separator />
+                    <SettingsFormGrid>
+                      <FormField
+                        control={form.control}
+                        name='errorLogBatchSize'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Error log batch limit')}</FormLabel>
+                            <FormControl>
+                              <Input
+                                type='number'
+                                min={1}
+                                max={10000}
+                                step={1}
+                                {...safeNumberFieldProps(field)}
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Starts with up to 2000 records and adjusts to this limit. Slower batches are reduced automatically.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name='errorLogBatchTimeoutSec'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>
+                              {t('Error log batch timeout (seconds)')}
+                            </FormLabel>
+                            <FormControl>
+                              <Input
+                                type='number'
+                                min={1}
+                                max={10}
+                                step={1}
+                                {...safeNumberFieldProps(field)}
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'The time limit for scanning, deleting and committing one batch.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name='errorLogAutoContinue'
+                        render={({ field }) => (
+                          <SettingsSwitchItem>
+                            <SettingsSwitchContent>
+                              <FormLabel>
+                                {t('Automatically continue error log cleanup')}
+                              </FormLabel>
+                              <FormDescription>
+                                {t(
+                                  'Continue the same cleanup range when its time slice ends. Stop on errors.'
+                                )}
+                              </FormDescription>
+                            </SettingsSwitchContent>
+                            <FormControl>
+                              <Switch
+                                checked={field.value}
+                                onCheckedChange={field.onChange}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </SettingsSwitchItem>
+                        )}
+                      />
+                    </SettingsFormGrid>
+                  </>
+                )}
+                <Separator />
+
+                <div
+                  role='group'
+                  aria-labelledby={taskHistoryTitleId}
+                  className='flex min-w-0 flex-col gap-4'
+                >
+                  <h4 id={taskHistoryTitleId} className='font-medium'>
+                    {t('System task records')}
+                  </h4>
+                  <SettingsFormGrid>
+                    <FormField
+                      control={form.control}
+                      name='system_task_setting.retention_days'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>
+                            {t('Keep finished tasks for (days)')}
+                          </FormLabel>
+                          <FormControl>
+                            <Input
+                              type='number'
+                              min={1}
+                              step={1}
+                              placeholder='30'
+                              {...safeNumberFieldProps(field)}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t(
+                              'Finished system tasks older than this are deleted automatically every day.'
+                            )}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </SettingsFormGrid>
+                </div>
+              </fieldset>
+            </SettingsForm>
+          </Form>
+        </TabsContent>
+
+        <TabsContent value='cleanup'>
+          <fieldset
+            disabled={!canEdit}
+            className='flex min-w-0 flex-col gap-6 disabled:opacity-80'
+          >
+            <HistoryLogCleanup />
+
+            <Separator />
+
+            <HistoryLogCleanup
+              scope='audit'
+              onComplete={() => {
+                void queryClient.invalidateQueries({ queryKey: ['audit'] })
+              }}
+            />
+
+            <Separator />
+            <DataCleanupControl kind='error_logs' />
+
+            <Separator />
+
+            <ServerLogFiles />
           </fieldset>
-        </SettingsForm>
-      </Form>
-
-      <Separator />
-
-      <HistoryLogCleanup />
-
-      <Separator />
-
-      <HistoryLogCleanup
-        scope='audit'
-        onComplete={() => {
-          void queryClient.invalidateQueries({ queryKey: ['audit'] })
-        }}
-      />
-
-      <Separator />
-      <DataCleanupControl kind='error_logs' />
-
-      <Separator />
-
-      <ServerLogFiles />
+        </TabsContent>
+      </Tabs>
     </SettingsSection>
   )
 }

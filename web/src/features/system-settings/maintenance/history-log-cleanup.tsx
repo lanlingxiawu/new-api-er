@@ -33,6 +33,7 @@ import {
   getSystemTask,
   startLogCleanupTask,
 } from '../api'
+import { useSettingsPageAccess } from '../components/settings-page-access-context'
 import type { LogCleanupTask } from '../types'
 
 const HOURS_IN_DAY = 24
@@ -76,6 +77,8 @@ export function HistoryLogCleanup({
   onComplete?: () => void
 }) {
   const { t } = useTranslation()
+  const { scope: pageScope, canEdit: pageCanEdit } = useSettingsPageAccess()
+  const allowEdit = !pageScope || pageCanEdit
   const titleId = useId()
   const [purgeDate, setPurgeDate] = useState<Date | undefined>(() =>
     getDateDaysAgo(30)
@@ -190,7 +193,7 @@ export function HistoryLogCleanup({
   }, [active, taskId, scope, t])
 
   const handleCleanLogs = async () => {
-    if (isStarting || active) return
+    if (!allowEdit || isStarting || active) return
     if (invalidDate) {
       toast.error(t('Choose a valid time that is not in the future.'))
       return
@@ -226,7 +229,7 @@ export function HistoryLogCleanup({
           {audit ? t('Clean audit logs') : t('Clean history logs')}
         </h4>
       </div>
-      <fieldset disabled={active || isStarting}>
+      <fieldset disabled={!allowEdit || active || isStarting}>
         <DateTimePicker value={purgeDate} onChange={setPurgeDate} />
       </fieldset>
       {invalidDate && (
@@ -245,7 +248,7 @@ export function HistoryLogCleanup({
             key={option.label}
             type='button'
             variant='outline'
-            disabled={active || isStarting}
+            disabled={!allowEdit || active || isStarting}
             onClick={() => setPurgeDate(option.getValue())}
           >
             {t(option.label)}
@@ -254,8 +257,11 @@ export function HistoryLogCleanup({
         <Button
           type='button'
           variant='destructive'
-          onClick={() => setShowConfirm(true)}
+          onClick={() => {
+            if (allowEdit) setShowConfirm(true)
+          }}
           disabled={
+            !allowEdit ||
             loadingCurrent ||
             progressError ||
             isStarting ||
@@ -322,7 +328,7 @@ export function HistoryLogCleanup({
         </div>
       )}
       <ConfirmDialog
-        open={showConfirm}
+        open={showConfirm && allowEdit}
         onOpenChange={setShowConfirm}
         title={audit ? t('Clean audit logs') : t('Confirm log cleanup')}
         desc={

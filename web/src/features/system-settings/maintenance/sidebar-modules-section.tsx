@@ -42,6 +42,7 @@ import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOption } from '../hooks/use-update-option'
 import {
+  RETIRED_ADMIN_SIDEBAR_MODULE_KEYS,
   SIDEBAR_MODULES_DEFAULT,
   type SidebarModulesAdminConfig,
   serializeSidebarModulesAdmin,
@@ -82,7 +83,9 @@ export function SidebarModulesSection({
     },
     admin: {
       title: t('Admin area'),
-      description: t('Global configuration and administrative tools.'),
+      description: t(
+        'Global visibility switches for admin modules. Other admin menus are managed per user under Users → Administrator permissions.'
+      ),
     },
   }
 
@@ -238,7 +241,12 @@ export function SidebarModulesSection({
               description: t('Custom sidebar section'),
             }
             const modules = Object.entries(sectionConfig).filter(
-              ([moduleKey]) => moduleKey !== 'enabled'
+              ([moduleKey]) =>
+                moduleKey !== 'enabled' &&
+                !(
+                  sectionKey === 'admin' &&
+                  RETIRED_ADMIN_SIDEBAR_MODULE_KEYS.has(moduleKey)
+                )
             )
 
             return (

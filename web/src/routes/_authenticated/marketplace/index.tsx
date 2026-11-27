@@ -16,17 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { createFileRoute } from '@tanstack/react-router'
-import { ModelMarketplace } from '@/features/marketplace/model-marketplace'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
 export const Route = createFileRoute('/_authenticated/marketplace/')({
-  component: () => {
-    return (
-      <div className="min-h-screen bg-background">
-        <div className="container mx-auto py-8 px-4 sm:px-6 lg:px-8">
-          <ModelMarketplace />
-        </div>
-      </div>
-    )
+  beforeLoad: () => {
+    throw redirect({ to: '/pricing', replace: true })
   },
 })

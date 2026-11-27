@@ -159,17 +159,10 @@ export function TaskPlugins() {
             onValueChange={setTab}
             className='flex h-full min-h-0 flex-col gap-4'
           >
-            <div className='shrink-0 border-b'>
-              <TabsList
-                variant='line'
-                className='justify-start gap-4 group-data-horizontal/tabs:h-10'
-              >
-                <TabsTrigger value='installed'>{t('Installed')}</TabsTrigger>
-                <TabsTrigger value='marketplace'>
-                  {t('Marketplace')}
-                </TabsTrigger>
-              </TabsList>
-            </div>
+            <TabsList className='max-w-full shrink-0 flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
+              <TabsTrigger value='installed'>{t('Installed')}</TabsTrigger>
+              <TabsTrigger value='marketplace'>{t('Marketplace')}</TabsTrigger>
+            </TabsList>
             <TabsContent value='installed' className='min-h-0 flex-1'>
               <PluginsTable
                 kind={search.kind}

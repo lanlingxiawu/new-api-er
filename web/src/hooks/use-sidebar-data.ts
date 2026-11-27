@@ -134,21 +134,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/profile',
             icon: User,
           },
-          // 仅员工可见
-          ...(isEmployee
-            ? [
-                {
-                  title: t('My Commission'),
-                  url: '/commission',
-                  icon: BadgeDollarSign,
-                },
-                {
-                  title: t('My Customers'),
-                  url: '/customer-console',
-                  icon: UserRoundCheck,
-                },
-              ]
-            : []),
           {
             title: t('Security & Access'),
             url: '/security',
@@ -156,9 +141,31 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           },
         ],
       },
+      // 仅员工可见：独立员工工作台，位于个人中心之后、管理分组之前
+      ...(isEmployee
+        ? [
+            {
+              id: 'employee-workspace',
+              title: t('Employee Workspace'),
+              items: [
+                {
+                  title: t('My Customers'),
+                  url: '/customer-console',
+                  icon: UserRoundCheck,
+                },
+                {
+                  title: t('My Commission'),
+                  url: '/commission',
+                  icon: BadgeDollarSign,
+                },
+              ],
+            },
+          ]
+        : []),
       {
-        id: 'admin',
-        title: t('Admin'),
+        id: 'admin-resources',
+        title: t('Resources & Models'),
+        adminOnly: true,
         items: [
           {
             title: t('Channels'),
@@ -169,21 +176,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Models'),
             url: '/models/metadata',
             icon: Box,
-          },
-          {
-            title: t('Users'),
-            url: '/users',
-            icon: Users,
-          },
-          {
-            title: t('Redemption Codes'),
-            url: '/redemption-codes',
-            icon: Ticket,
-          },
-          {
-            title: t('Subscriptions'),
-            url: '/subscriptions',
-            icon: CreditCard,
           },
           {
             title: t('Authenticity Detection'),
@@ -201,6 +193,28 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             icon: Server,
             requiredRole: ROLE.SUPER_ADMIN,
           },
+        ],
+      },
+      {
+        id: 'admin-business',
+        title: t('Users & Business'),
+        adminOnly: true,
+        items: [
+          {
+            title: t('Users'),
+            url: '/users',
+            icon: Users,
+          },
+          {
+            title: t('Subscriptions'),
+            url: '/subscriptions',
+            icon: CreditCard,
+          },
+          {
+            title: t('Redemption Codes'),
+            url: '/redemption-codes',
+            icon: Ticket,
+          },
           {
             title: t('Employee Management'),
             url: '/employees',
@@ -210,6 +224,25 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Business Overview'),
             url: '/commission-overview',
             icon: LineChart,
+          },
+        ],
+      },
+      {
+        id: 'admin-platform',
+        title: t('Platform & Settings'),
+        adminOnly: true,
+        items: [
+          {
+            title: t('Plugins'),
+            url: '/task-plugins',
+            icon: PlugZap,
+            requiredRole: ROLE.SUPER_ADMIN,
+          },
+          {
+            title: t('Request processing'),
+            url: '/request-processing',
+            icon: Workflow,
+            requiredRole: ROLE.SUPER_ADMIN,
           },
           // 请求日志和系统信息：可见性由 admin_menu.request_logs /
           // admin_menu.system_info 权限决定（见 useSidebarView 里的
@@ -223,18 +256,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('System Info'),
             url: '/system-info',
             icon: ServerCog,
-          },
-          {
-            title: t('Plugins'),
-            url: '/task-plugins',
-            icon: PlugZap,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-          {
-            title: t('Request processing'),
-            url: '/request-processing',
-            icon: Workflow,
-            requiredRole: ROLE.SUPER_ADMIN,
           },
           {
             title: t('System Settings'),

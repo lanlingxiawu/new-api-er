@@ -39,9 +39,11 @@ var (
 const ActionViewDetail = "view_detail"
 
 var adminMenuDefinitions = []struct {
-	Resource string
-	LabelKey string
-	Sort     int
+	Resource      string
+	LabelKey      string
+	Group         string
+	GroupLabelKey string
+	Sort          int
 	// DefaultRoles lists the built-in roles whose baseline grants include this
 	// resource's view action. nil means no built-in role other than the
 	// superuser role gets it by default — it must be granted per user.
@@ -52,30 +54,35 @@ var adminMenuDefinitions = []struct {
 	// depends on view, see normalizePermissionActions.
 	ExtraActions []ActionDefinition
 }{
-	{Resource: ResourceAdminMenuChannels, LabelKey: "Channels", Sort: 1, DefaultRoles: []string{BuiltInRoleAdmin}},
-	{Resource: ResourceAdminMenuModels, LabelKey: "Models", Sort: 2, DefaultRoles: []string{BuiltInRoleAdmin}},
-	{Resource: ResourceAdminMenuUsers, LabelKey: "Users", Sort: 3, DefaultRoles: []string{BuiltInRoleAdmin}},
-	{Resource: ResourceAdminMenuRedemptionCodes, LabelKey: "Redemption Codes", Sort: 4, DefaultRoles: []string{BuiltInRoleAdmin}},
-	{Resource: ResourceAdminMenuSubscriptions, LabelKey: "Subscriptions", Sort: 5, DefaultRoles: []string{BuiltInRoleAdmin}},
+	// 1. Resources & Models
+	{Resource: ResourceAdminMenuChannels, LabelKey: "Channels", Group: "admin-menu-resources", GroupLabelKey: "Resources & Models", Sort: 101, DefaultRoles: []string{BuiltInRoleAdmin}},
+	{Resource: ResourceAdminMenuModels, LabelKey: "Models", Group: "admin-menu-resources", GroupLabelKey: "Resources & Models", Sort: 102, DefaultRoles: []string{BuiltInRoleAdmin}},
 	// Split out from the channels menu so root can grant or restrict it
 	// independently of general channel access. Defaults to the same baseline
 	// channels had (visible to ordinary administrators) to avoid silently
 	// dropping access for existing administrators when this resource was added.
-	{Resource: ResourceAdminMenuVeridropDetection, LabelKey: "Authenticity Detection", Sort: 6, DefaultRoles: []string{BuiltInRoleAdmin}, Editable: true, EditDescriptionKey: "Allow changing settings and running actions in this section."},
-	{Resource: ResourceAdminMenuPriceMonitor, LabelKey: "Price monitor", Sort: 7, Editable: true, EditDescriptionKey: "Allow changing price monitor settings and running checks."},
-	{Resource: ResourceAdminMenuEmployees, LabelKey: "Employee Management", Sort: 8, DefaultRoles: []string{BuiltInRoleAdmin}},
-	{Resource: ResourceAdminMenuBusinessOverview, LabelKey: "Business Overview", Sort: 9, DefaultRoles: []string{BuiltInRoleAdmin}},
+	{Resource: ResourceAdminMenuVeridropDetection, LabelKey: "Authenticity Detection", Group: "admin-menu-resources", GroupLabelKey: "Resources & Models", Sort: 103, DefaultRoles: []string{BuiltInRoleAdmin}, Editable: true, EditDescriptionKey: "Allow changing settings and running actions in this section."},
+	{Resource: ResourceAdminMenuPriceMonitor, LabelKey: "Price monitor", Group: "admin-menu-resources", GroupLabelKey: "Resources & Models", Sort: 104, Editable: true, EditDescriptionKey: "Allow changing price monitor settings and running checks."},
+
+	// 2. Users & Business
+	{Resource: ResourceAdminMenuUsers, LabelKey: "Users", Group: "admin-menu-business", GroupLabelKey: "Users & Business", Sort: 201, DefaultRoles: []string{BuiltInRoleAdmin}},
+	{Resource: ResourceAdminMenuSubscriptions, LabelKey: "Subscriptions", Group: "admin-menu-business", GroupLabelKey: "Users & Business", Sort: 202, DefaultRoles: []string{BuiltInRoleAdmin}},
+	{Resource: ResourceAdminMenuRedemptionCodes, LabelKey: "Redemption Codes", Group: "admin-menu-business", GroupLabelKey: "Users & Business", Sort: 203, DefaultRoles: []string{BuiltInRoleAdmin}},
+	{Resource: ResourceAdminMenuEmployees, LabelKey: "Employee Management", Group: "admin-menu-business", GroupLabelKey: "Users & Business", Sort: 204, DefaultRoles: []string{BuiltInRoleAdmin}},
+	{Resource: ResourceAdminMenuBusinessOverview, LabelKey: "Business Overview", Group: "admin-menu-business", GroupLabelKey: "Users & Business", Sort: 205, DefaultRoles: []string{BuiltInRoleAdmin}},
+
+	// 3. Platform & Settings
 	// Request logs can contain full upstream request/response bodies and headers,
 	// and system info exposes node topology — both stay off by default and must
 	// be granted to a specific administrator by root. Opening a single log's
 	// full record is a separate grant on top of the list.
-	{Resource: ResourceAdminMenuRequestLogs, LabelKey: "Request Logs", Sort: 10, DefaultRoles: nil,
+	{Resource: ResourceAdminMenuRequestLogs, LabelKey: "Request Logs", Group: "admin-menu-platform", GroupLabelKey: "Platform & Settings", Sort: 301, DefaultRoles: nil,
 		ExtraActions: []ActionDefinition{{
 			Action:         ActionViewDetail,
 			LabelKey:       "View details",
 			DescriptionKey: "Open a request's full record, including request and response bodies. Credential headers are masked for administrators other than the super administrator.",
 		}}},
-	{Resource: ResourceAdminMenuSystemInfo, LabelKey: "System Info", Sort: 11, DefaultRoles: nil},
+	{Resource: ResourceAdminMenuSystemInfo, LabelKey: "System Info", Group: "admin-menu-platform", GroupLabelKey: "Platform & Settings", Sort: 302, DefaultRoles: nil},
 }
 
 func init() {
@@ -99,8 +106,8 @@ func init() {
 		RegisterResource(ResourceDefinition{
 			Resource:      definition.Resource,
 			LabelKey:      definition.LabelKey,
-			Group:         "admin-menu",
-			GroupLabelKey: "Menu access",
+			Group:         definition.Group,
+			GroupLabelKey: definition.GroupLabelKey,
 			Sort:          definition.Sort,
 			Actions:       actions,
 		})

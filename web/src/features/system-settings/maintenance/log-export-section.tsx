@@ -562,7 +562,7 @@ export function LogExportSection({ defaultValues }: LogExportSectionProps) {
           {renderNumberFields(quotaFields)}
           <p className='text-muted-foreground text-sm'>
             {t(
-              'Configure the user export time range in Operations → Log Maintenance → Longest log time range (days).'
+              'Configure the user export time range in Logs & Data Pipelines → Log Maintenance → Longest log time range (days).'
             )}
             {user && canViewSettingsSection(user, 'operations', 'logs') && (
               <Link

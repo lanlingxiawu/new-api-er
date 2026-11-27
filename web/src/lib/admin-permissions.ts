@@ -25,6 +25,7 @@ export type AdminCapabilities = AdminPermissionMatrix
 
 export const ADMIN_PERMISSION_RESOURCES = {
   AUDIT: 'audit',
+  AUDIT_SECURITY: 'audit_security',
   CHANNEL: 'channel',
   ADMIN_ACCESS_TOKEN: 'admin_access_token',
   VERIDROP_DETECTION: 'admin_menu.veridrop_detection',
@@ -45,6 +46,9 @@ export const ADMIN_PERMISSION_ACTIONS = {
   EDIT: 'edit',
   BIND: 'bind',
   VIEW_DETAIL: 'view_detail',
+  EXPORT: 'export',
+  MANAGE: 'manage',
+  DELETE: 'delete',
 } as const
 
 // The role whose baseline grants are used as defaults in the permission editor.
@@ -156,7 +160,7 @@ const SETTINGS_COMPATIBILITY_SCOPES: Record<string, string[]> = {
     'models.channel-affinity',
   ],
   'request-policies.health': ['models.routing-reliability'],
-  'request-policies.filtering': ['security.sensitive-words'],
+  'request-policies.filtering': [],
 }
 
 export function policySectionAccess(
@@ -194,23 +198,112 @@ export function roleGrants(
   return catalog.roles.find((role) => role.key === roleKey)?.grants ?? {}
 }
 
-// normalizeAdminPermissions produces a full matrix for the catalog, filling any
-// value missing from `value` with the admin role's baseline grant.
-// Actions that only make sense together with view: granting one implies view,
-// revoking view revokes them. Mirrors viewDependentActions in the backend authz
-// package, which normalizes the stored grants the same way.
-export function viewDependentActions(resource: string): string[] {
+export type PermissionPrerequisiteRule = {
+  prerequisite: string
+  dependents: string[]
+}
+
+// permissionPrerequisite returns, per resource, the base action and the
+// dependent actions that require it: granting any dependent implies the
+// prerequisite, and revoking the prerequisite revokes every dependent.
+// Mirrors prerequisiteAction in the backend authz package.
+export function permissionPrerequisite(
+  resource: string
+): PermissionPrerequisiteRule | null {
   if (
     resource.startsWith(ADMIN_PERMISSION_RESOURCES.SYSTEM_SETTINGS_PREFIX) ||
     resource === ADMIN_PERMISSION_RESOURCES.PRICE_MONITOR ||
     resource === ADMIN_PERMISSION_RESOURCES.VERIDROP_DETECTION
   ) {
-    return [ADMIN_PERMISSION_ACTIONS.EDIT]
+    return {
+      prerequisite: ADMIN_PERMISSION_ACTIONS.VIEW,
+      dependents: [ADMIN_PERMISSION_ACTIONS.EDIT],
+    }
   }
   if (resource === ADMIN_PERMISSION_RESOURCES.REQUEST_LOGS) {
-    return [ADMIN_PERMISSION_ACTIONS.VIEW_DETAIL]
+    return {
+      prerequisite: ADMIN_PERMISSION_ACTIONS.VIEW,
+      dependents: [ADMIN_PERMISSION_ACTIONS.VIEW_DETAIL],
+    }
   }
-  return []
+  if (resource === ADMIN_PERMISSION_RESOURCES.AUDIT) {
+    return {
+      prerequisite: ADMIN_PERMISSION_ACTIONS.READ,
+      dependents: [ADMIN_PERMISSION_ACTIONS.EXPORT],
+    }
+  }
+  if (resource === ADMIN_PERMISSION_RESOURCES.AUDIT_SECURITY) {
+    return {
+      prerequisite: ADMIN_PERMISSION_ACTIONS.READ,
+      dependents: [
+        ADMIN_PERMISSION_ACTIONS.MANAGE,
+        ADMIN_PERMISSION_ACTIONS.EXPORT,
+        ADMIN_PERMISSION_ACTIONS.DELETE,
+      ],
+    }
+  }
+  return null
+}
+
+// viewDependentActions is retained for callers that specifically inspect view
+// dependents on a resource.
+export function viewDependentActions(resource: string): string[] {
+  const rule = permissionPrerequisite(resource)
+  if (!rule || rule.prerequisite !== ADMIN_PERMISSION_ACTIONS.VIEW) return []
+  return rule.dependents
+}
+
+// toggleAdminPermission applies a single permission checkbox/switch toggle
+// along with intra-resource and cross-resource (audit_security -> audit:read)
+// dependency rules.
+export function toggleAdminPermission(
+  selected: AdminPermissionMatrix,
+  resource: string,
+  action: string,
+  checked: boolean
+): AdminPermissionMatrix {
+  const next: AdminPermissionMatrix = {
+    ...selected,
+    [resource]: { ...selected[resource], [action]: checked },
+  }
+  const rule = permissionPrerequisite(resource)
+  if (rule) {
+    if (rule.dependents.includes(action) && checked) {
+      next[resource][rule.prerequisite] = true
+    }
+    if (action === rule.prerequisite && !checked) {
+      for (const dependent of rule.dependents) {
+        if (dependent in next[resource]) {
+          next[resource][dependent] = false
+        }
+      }
+    }
+  }
+  if (
+    resource === ADMIN_PERMISSION_RESOURCES.AUDIT_SECURITY &&
+    checked &&
+    next[ADMIN_PERMISSION_RESOURCES.AUDIT]
+  ) {
+    next[ADMIN_PERMISSION_RESOURCES.AUDIT] = {
+      ...next[ADMIN_PERMISSION_RESOURCES.AUDIT],
+      [ADMIN_PERMISSION_ACTIONS.READ]: true,
+    }
+  }
+  if (
+    resource === ADMIN_PERMISSION_RESOURCES.AUDIT &&
+    action === ADMIN_PERMISSION_ACTIONS.READ &&
+    !checked &&
+    next[ADMIN_PERMISSION_RESOURCES.AUDIT_SECURITY]
+  ) {
+    const clearedSecurity: Record<string, boolean> = {}
+    for (const securityAction of Object.keys(
+      next[ADMIN_PERMISSION_RESOURCES.AUDIT_SECURITY]
+    )) {
+      clearedSecurity[securityAction] = false
+    }
+    next[ADMIN_PERMISSION_RESOURCES.AUDIT_SECURITY] = clearedSecurity
+  }
+  return next
 }
 
 export function normalizeAdminPermissions(
@@ -227,13 +320,30 @@ export function normalizeAdminPermissions(
         baseline[resource.resource]?.[action.action] ??
         false
     }
-    const dependents = viewDependentActions(resource.resource)
-    if (actions[ADMIN_PERMISSION_ACTIONS.VIEW] === false) {
-      for (const action of dependents) actions[action] = false
-    } else if (dependents.some((action) => actions[action] === true)) {
-      actions[ADMIN_PERMISSION_ACTIONS.VIEW] = true
+    const rule = permissionPrerequisite(resource.resource)
+    if (rule && rule.prerequisite in actions) {
+      if (actions[rule.prerequisite] === false) {
+        for (const dependent of rule.dependents) {
+          if (dependent in actions) actions[dependent] = false
+        }
+      } else if (
+        rule.dependents.some((dependent) => actions[dependent] === true)
+      ) {
+        actions[rule.prerequisite] = true
+      }
     }
     normalized[resource.resource] = actions
+  }
+  const audit = normalized[ADMIN_PERMISSION_RESOURCES.AUDIT]
+  const auditSecurity = normalized[ADMIN_PERMISSION_RESOURCES.AUDIT_SECURITY]
+  if (audit && auditSecurity) {
+    if (audit[ADMIN_PERMISSION_ACTIONS.READ] === false) {
+      for (const securityAction of Object.keys(auditSecurity)) {
+        auditSecurity[securityAction] = false
+      }
+    } else if (Object.values(auditSecurity).some(Boolean)) {
+      audit[ADMIN_PERMISSION_ACTIONS.READ] = true
+    }
   }
   return normalized
 }

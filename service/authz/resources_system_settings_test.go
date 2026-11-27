@@ -40,7 +40,7 @@ func TestSystemSettingsResources_CatalogMetadata(t *testing.T) {
 			continue
 		}
 		assert.Equal(t, "operations", resource.Group)
-		assert.Equal(t, "Operations", resource.GroupLabelKey)
+		assert.Equal(t, "Operations & Infrastructure", resource.GroupLabelKey)
 		assert.Equal(t, "Performance", resource.LabelKey)
 		assert.Greater(t, resource.Sort, 0)
 		return
@@ -77,4 +77,47 @@ func TestNormalizeSystemSettingsActions(t *testing.T) {
 
 	channel := map[string]bool{ActionRead: true}
 	assert.Equal(t, channel, normalizePermissionActions(ResourceChannel, channel))
+
+	// Audit export depends on audit read.
+	assert.Equal(t, map[string]bool{ActionRead: true, ActionAuditExport: true},
+		normalizePermissionActions(ResourceAudit, map[string]bool{ActionAuditExport: true}))
+	assert.Equal(t, map[string]bool{ActionRead: false, ActionAuditExport: false},
+		normalizePermissionActions(ResourceAudit, map[string]bool{ActionRead: false, ActionAuditExport: true}))
+
+	// Security monitoring actions depend on audit_security:read.
+	assert.Equal(t, map[string]bool{ActionRead: true, ActionAuditSecurityManage: true},
+		normalizePermissionActions(ResourceAuditSecurity, map[string]bool{ActionAuditSecurityManage: true}))
+	assert.Equal(t, map[string]bool{
+		ActionRead:                false,
+		ActionAuditSecurityManage: false,
+		ActionAuditSecurityExport: false,
+		ActionAuditSecurityDelete: false,
+	}, normalizePermissionActions(ResourceAuditSecurity, map[string]bool{
+		ActionRead:                false,
+		ActionAuditSecurityManage: true,
+		ActionAuditSecurityExport: true,
+		ActionAuditSecurityDelete: true,
+	}))
+
+	// Cross-resource dependency: revoking audit:read revokes audit_security,
+	// while granting audit_security implies audit:read when both are present.
+	assert.Equal(t, PermissionsMap{
+		ResourceAudit: {ActionRead: false, ActionAuditExport: false},
+		ResourceAuditSecurity: {
+			ActionRead:                false,
+			ActionAuditSecurityManage: false,
+			ActionAuditSecurityExport: false,
+			ActionAuditSecurityDelete: false,
+		},
+	}, normalizePermissionsMap(PermissionsMap{
+		ResourceAudit:         {ActionRead: false, ActionAuditExport: true},
+		ResourceAuditSecurity: {ActionRead: true, ActionAuditSecurityManage: true},
+	}))
+	assert.Equal(t, PermissionsMap{
+		ResourceAudit:         {ActionRead: true},
+		ResourceAuditSecurity: {ActionRead: true, ActionAuditSecurityExport: true},
+	}, normalizePermissionsMap(PermissionsMap{
+		ResourceAudit:         {},
+		ResourceAuditSecurity: {ActionAuditSecurityExport: true},
+	}))
 }

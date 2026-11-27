@@ -70,26 +70,35 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
   },
   personal: {
     enabled: true,
-    topup: true,
     personal: true,
-    commission: true,
-    customerConsole: true,
+    topup: true,
     security: true,
+    customerConsole: true,
+    commission: true,
   },
   admin: {
     enabled: true,
-    channel: true,
     veridropDetection: true,
-    models: true,
-    user: true,
-    redemption: true,
-    subscription: true,
-    employee: true,
-    customer: true,
-    businessOverview: true,
-    setting: true,
   },
 }
+
+/**
+ * Legacy admin sidebar module keys that are now controlled by Casbin menu
+ * permissions (`admin_menu.*`) rather than `SidebarModulesAdmin`. They are
+ * hidden from the settings form so administrators never see ineffective
+ * switches, while remaining safely preserved when parsing legacy JSON.
+ */
+export const RETIRED_ADMIN_SIDEBAR_MODULE_KEYS = new Set([
+  'channel',
+  'models',
+  'user',
+  'redemption',
+  'subscription',
+  'employee',
+  'customer',
+  'businessOverview',
+  'setting',
+])
 
 const toBoolean = (value: unknown, fallback: boolean): boolean => {
   if (typeof value === 'boolean') return value

@@ -68,7 +68,7 @@ func Capabilities(userID int, systemRole int) PermissionsMap {
 		}
 		result[resource.Resource] = normalizePermissionActions(resource.Resource, actions)
 	}
-	return result
+	return normalizePermissionsMap(result)
 }
 
 func roleBaselineAllows(e *casbin.SyncedEnforcer, roleKey string, permission Permission) bool {

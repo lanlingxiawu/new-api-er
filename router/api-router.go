@@ -315,7 +315,7 @@ func SetApiRouter(router *gin.Engine) {
 
 		// Customer management (admin)
 		customerAdminRoute := apiRouter.Group("/admin/customer")
-		customerAdminRoute.Use(middleware.AdminAuth())
+		customerAdminRoute.Use(middleware.AdminAuth(), middleware.RequirePermission(authz.AdminMenuEmployeesView))
 		{
 			customerAdminRoute.GET("", controller.AdminListCustomers)
 			customerAdminRoute.POST("", controller.AdminCreateCustomer)

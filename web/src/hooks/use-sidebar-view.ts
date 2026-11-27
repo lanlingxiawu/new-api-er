@@ -77,7 +77,9 @@ export function useSidebarView(): ResolvedSidebarView {
     const role = userRole ?? ROLE.GUEST
     const isAdmin = role >= ROLE.ADMIN
     return configFilteredRoot
-      .filter((group) => (group.id === 'admin' ? isAdmin : true))
+      .filter((group) =>
+        group.adminOnly || group.id === 'admin' ? isAdmin : true
+      )
       .map((group) => {
         const firstVisibleSettings = firstVisibleSettingsSection(user)
         const items = group.items
@@ -99,6 +101,7 @@ export function useSidebarView(): ResolvedSidebarView {
           )
         return { ...group, items }
       })
+      .filter((group) => group.items.length > 0)
   }, [configFilteredRoot, user, userRole])
 
   const view = resolveSidebarView(pathname)

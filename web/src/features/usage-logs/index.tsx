@@ -24,6 +24,7 @@ import { useTranslation } from 'react-i18next'
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
@@ -249,38 +250,32 @@ function UsageLogsContent() {
             <Activity mode={isUpstreamSection ? 'hidden' : 'visible'}>
               <div className='flex h-full min-h-0 flex-col gap-4'>
                 {showTaskSwitcher && (
-                  <nav
-                    className='flex flex-wrap items-center gap-2'
-                    aria-label={t('Task Logs')}
+                  <Tabs
+                    value={localSection}
+                    onValueChange={(section) => {
+                      void navigate({
+                        to: '/usage-logs/$section',
+                        params: { section: section as UsageLogsSectionId },
+                        search: {
+                          ...searchParams,
+                          page: 1,
+                          filter: undefined,
+                          localSection: section as LocalUsageLogsSectionId,
+                        },
+                      })
+                    }}
                   >
-                    {visibleSections.map((section) => (
-                      <Button
-                        key={section}
-                        size='sm'
-                        variant={
-                          section === localSection ? 'secondary' : 'ghost'
-                        }
-                        nativeButton={false}
-                        render={
-                          <Link
-                            to='/usage-logs/$section'
-                            params={{ section }}
-                            search={{
-                              ...searchParams,
-                              page: 1,
-                              filter: undefined,
-                              localSection: section as LocalUsageLogsSectionId,
-                            }}
-                            aria-current={
-                              section === localSection ? 'page' : undefined
-                            }
-                          />
-                        }
-                      >
-                        {t(SECTION_META[section].titleKey)}
-                      </Button>
-                    ))}
-                  </nav>
+                    <TabsList
+                      aria-label={t('Task Logs')}
+                      className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'
+                    >
+                      {visibleSections.map((section) => (
+                        <TabsTrigger key={section} value={section}>
+                          {t(SECTION_META[section].titleKey)}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </Tabs>
                 )}
                 {isExportSection && (
                   <nav aria-label={t('Back to logs')}>

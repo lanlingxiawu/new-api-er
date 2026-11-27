@@ -18,16 +18,19 @@ afterEach(() => {
   window.localStorage.clear()
 })
 
-function sidebarFor(user: AuthUser) {
+function sidebarFor(
+  user: AuthUser,
+  sidebarModulesAdmin = JSON.stringify({
+    admin: { enabled: false, setting: false },
+  })
+) {
   useAuthStore.getState().auth.setUser(user)
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   // Legacy presentation flags must not override settings scope grants.
   client.setQueryData(STATUS_QUERY_KEY, {
-    SidebarModulesAdmin: JSON.stringify({
-      admin: { enabled: false, setting: false },
-    }),
+    SidebarModulesAdmin: sidebarModulesAdmin,
   })
   function Wrapper(props: { children: ReactNode }) {
     return (
@@ -90,15 +93,108 @@ test.each([ROLE.USER, ROLE.ADMIN])(
   }
 )
 
-test('root keeps its settings entry without an explicit permission matrix', () => {
-  const { result } = sidebarFor({
-    id: 1,
-    username: 'root',
-    role: ROLE.SUPER_ADMIN,
-  })
+test('root keeps its settings entry without an explicit permission matrix and sees organized admin groups', () => {
+  const { result } = sidebarFor(
+    {
+      id: 1,
+      username: 'root',
+      role: ROLE.SUPER_ADMIN,
+    },
+    ''
+  )
   expect(
     result.current.navGroups
       .flatMap((group) => group.items)
       .find((item) => item.title === 'System Settings')?.url
   ).toBe('/system-settings/site/system-info')
+  expect(result.current.navGroups.map((group) => group.id)).toEqual([
+    'chat',
+    'general',
+    'personal',
+    'admin-resources',
+    'admin-business',
+    'admin-platform',
+  ])
+  expect(
+    result.current.navGroups
+      .filter((group) => group.adminOnly)
+      .map((group) => ({
+        id: group.id,
+        items: group.items.map((item) => item.title),
+      }))
+  ).toEqual([
+    {
+      id: 'admin-resources',
+      items: [
+        'Channels',
+        'Models',
+        'Authenticity Detection',
+        'Price monitor',
+        'Node Pool',
+      ],
+    },
+    {
+      id: 'admin-business',
+      items: [
+        'Users',
+        'Subscriptions',
+        'Redemption Codes',
+        'Employee Management',
+        'Business Overview',
+      ],
+    },
+    {
+      id: 'admin-platform',
+      items: [
+        'Plugins',
+        'Request processing',
+        'Request Logs',
+        'System Info',
+        'System Settings',
+      ],
+    },
+  ])
+})
+
+test('employees see a dedicated Employee Workspace group right after Personal', () => {
+  const { result } = sidebarFor({
+    id: 2,
+    username: 'staff',
+    role: ROLE.USER,
+    is_employee: true,
+  })
+  expect(result.current.navGroups.map((group) => group.id)).toEqual([
+    'chat',
+    'general',
+    'personal',
+    'employee-workspace',
+  ])
+  expect(
+    result.current.navGroups
+      .find((group) => group.id === 'employee-workspace')
+      ?.items.map((item) => item.title)
+  ).toEqual(['My Customers', 'My Commission'])
+  expect(
+    result.current.navGroups
+      .find((group) => group.id === 'personal')
+      ?.items.map((item) => item.title)
+  ).toEqual(['Wallet', 'Profile', 'Security & Access'])
+})
+
+test('admins with partial menu grants do not see empty admin groups', () => {
+  const { result } = sidebarFor({
+    id: 3,
+    username: 'limited-admin',
+    role: ROLE.ADMIN,
+    permissions: {
+      admin_permissions: {
+        'admin_menu.channels': { view: true },
+      },
+    },
+  })
+  expect(
+    result.current.navGroups
+      .filter((group) => group.adminOnly)
+      .map((group) => group.id)
+  ).toEqual(['admin-resources'])
 })

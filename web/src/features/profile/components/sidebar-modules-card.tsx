@@ -83,7 +83,7 @@ export function SidebarModulesCard() {
         },
         {
           key: 'token',
-          title: t('Token Management'),
+          title: t('API Keys'),
           description: t('API token management'),
         },
         {
@@ -110,24 +110,38 @@ export function SidebarModulesCard() {
     },
     {
       key: 'personal',
-      title: t('Personal Center Area'),
+      title: t('Personal'),
       description: t('User personal functions'),
       modules: [
         {
-          key: 'topup',
-          title: t('Wallet Management'),
-          description: t('Balance and top-up management'),
+          key: 'personal',
+          title: t('Profile'),
+          description: t('Personal info settings'),
         },
         {
-          key: 'personal',
-          title: t('Personal Settings'),
-          description: t('Personal info settings'),
+          key: 'topup',
+          title: t('Wallet'),
+          description: t('Balance and top-up management'),
         },
         {
           key: 'security',
           title: t('Security & Access'),
           description: t('Manage your security settings and account access'),
         },
+        ...(currentUser?.is_employee
+          ? [
+              {
+                key: 'customerConsole',
+                title: t('My Customers'),
+                description: t('Employee customer list and recharge tools.'),
+              },
+              {
+                key: 'commission',
+                title: t('My Commission'),
+                description: t('Employee self-service commission dashboard.'),
+              },
+            ]
+          : []),
       ],
     },
   ]

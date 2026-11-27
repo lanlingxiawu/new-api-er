@@ -24,6 +24,7 @@ func SetUserPermissions(userID int, permissions PermissionsMap) error {
 		return fmt.Errorf("authz enforcer is not initialized")
 	}
 
+	permissions = normalizePermissionsMap(permissions)
 	for resource, actions := range permissions {
 		if resource == ResourceAdminAccessToken {
 			if err := model.DB.Transaction(func(tx *gorm.DB) error {
@@ -40,7 +41,6 @@ func SetUserPermissions(userID int, permissions PermissionsMap) error {
 		if !isKnownResource(resource) {
 			continue
 		}
-		actions = normalizePermissionActions(resource, actions)
 		if _, err := e.RemoveFilteredPolicy(0, UserSubject(userID), resource); err != nil {
 			return err
 		}
@@ -66,6 +66,7 @@ func UpdateUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsM
 		return false, fmt.Errorf("authz enforcer is not initialized")
 	}
 
+	permissions = normalizePermissionsMap(permissions)
 	changed := false
 	for resource, actions := range permissions {
 		if resource == ResourceAdminAccessToken {
@@ -108,7 +109,6 @@ func UpdateUserPermissionsInTx(tx *gorm.DB, userID int, permissions PermissionsM
 		if !isKnownResource(resource) {
 			continue
 		}
-		actions = normalizePermissionActions(resource, actions)
 		policies := userOverridePolicies(e, resource, actions)
 		var existing []model.CasbinRule
 		if err := tx.Select("v2", "v3").Where(

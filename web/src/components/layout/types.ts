@@ -79,6 +79,7 @@ export type NavItem = NavCollapsible | NavLink | NavChatPresets
 export type NavGroup = {
   id?: string
   title: string
+  adminOnly?: boolean
   items: NavItem[]
 }
 

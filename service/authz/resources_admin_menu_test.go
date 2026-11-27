@@ -14,11 +14,11 @@ func TestAdminMenuResources_RegisteredWithAdminBaseline(t *testing.T) {
 	assert.Equal(t, []string{
 		ResourceAdminMenuChannels,
 		ResourceAdminMenuModels,
-		ResourceAdminMenuUsers,
-		ResourceAdminMenuRedemptionCodes,
-		ResourceAdminMenuSubscriptions,
 		ResourceAdminMenuVeridropDetection,
 		ResourceAdminMenuPriceMonitor,
+		ResourceAdminMenuUsers,
+		ResourceAdminMenuSubscriptions,
+		ResourceAdminMenuRedemptionCodes,
 		ResourceAdminMenuEmployees,
 		ResourceAdminMenuBusinessOverview,
 		ResourceAdminMenuRequestLogs,
@@ -70,7 +70,9 @@ func TestAdminMenuResources_RegisteredWithAdminBaseline(t *testing.T) {
 	for _, resource := range Catalog() {
 		if resource.Resource == ResourceAdminMenuVeridropDetection {
 			assert.Equal(t, "Authenticity Detection", resource.LabelKey)
-			assert.Equal(t, 6, resource.Sort)
+			assert.Equal(t, "admin-menu-resources", resource.Group)
+			assert.Equal(t, "Resources & Models", resource.GroupLabelKey)
+			assert.Equal(t, 103, resource.Sort)
 		}
 	}
 }
