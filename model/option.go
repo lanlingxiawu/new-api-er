@@ -499,6 +499,9 @@ func normalizeStoredUserGroupRatioCacheMax(value string) string {
 }
 
 func UpdateOption(key string, value string, audit ...*AuditChanges) error {
+	if isRetiredSensitiveOption(key) {
+		return ErrRetiredSensitiveOption
+	}
 	for _, module := range []string{"stream_protocol_validation_setting", "claude_stream_validation_setting"} {
 		if field, ok := strings.CutPrefix(key, module+"."); ok {
 			_, err := SaveConfigGroup(module, map[string]string{field: value}, audit...)
@@ -548,6 +551,11 @@ func UpdateOption(key string, value string, audit ...*AuditChanges) error {
 // is touched — safe for callers that must commit a set of related options
 // atomically (e.g. payment gateway binding).
 func UpdateOptionsBulk(values map[string]string, audit ...*AuditChanges) error {
+	for key := range values {
+		if isRetiredSensitiveOption(key) {
+			return ErrRetiredSensitiveOption
+		}
+	}
 	_, canonical := values[streamValidationOption]
 	_, legacy := values[legacyStreamValidationOption]
 	if canonical || legacy {

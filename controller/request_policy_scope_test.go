@@ -13,6 +13,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUpdateOptionRejectsRetiredSensitiveWords(t *testing.T) {
+	for _, scope := range []string{"", "security.sensitive-words", "request-policies.filtering"} {
+		ctx, rec := newCtx(t, http.MethodPut, "/api/option/", map[string]any{
+			"scope": scope, "key": "SensitiveWords", "value": "legacy",
+		})
+		ctx.Set("role", common.RoleRootUser)
+		if scope != "" {
+			ctx.Set(middleware.SystemSettingsScopeContextKey, scope)
+		}
+		UpdateOption(ctx)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.False(t, decodeResp(t, rec).Success, "scope %q", scope)
+	}
+}
+
 func TestRequestPolicyCannotWriteOutsideAuthorizedScope(t *testing.T) {
 	for _, scope := range []string{"site.notice", "request-policies.filtering", "request-policies.health"} {
 		t.Run(scope, func(t *testing.T) {

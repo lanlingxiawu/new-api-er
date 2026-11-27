@@ -85,7 +85,7 @@ func buildDefinitions() map[string]Definition {
 		scope("models.channel-affinity", "channel_affinity_setting.enabled", "channel_affinity_setting.switch_on_success", "channel_affinity_setting.keep_on_channel_disabled", "channel_affinity_setting.max_entries", "channel_affinity_setting.default_ttl_seconds", "channel_affinity_setting.rules"),
 		scope("models.model-deployment", "model_deployment.ionet.enabled", "model_deployment.ionet.api_key"),
 		scope("security.rate-limit", "ModelRequestRateLimitEnabled", "ModelRequestRateLimitCount", "ModelRequestRateLimitSuccessCount", "ModelRequestRateLimitDurationMinutes", "ModelRequestRateLimitGroup"),
-		scope("security.sensitive-words", "CheckSensitiveEnabled", "CheckSensitiveOnPromptEnabled", "SensitiveWords"),
+		scope("security.sensitive-words"), // Retained permission identifier; its option keys were retired.
 		scope("security.ssrf", "fetch_setting.enable_ssrf_protection", "fetch_setting.allow_private_ip", "fetch_setting.domain_filter_mode", "fetch_setting.ip_filter_mode", "fetch_setting.domain_list", "fetch_setting.ip_list", "fetch_setting.allowed_ports", "fetch_setting.apply_ip_filter_for_domain"),
 		scope("security.token-limits", "token_setting.max_user_tokens"),
 		scope("content.dashboard", "DataExportEnabled", "DataExportInterval", "DataExportDefaultTime"),
@@ -163,7 +163,7 @@ func buildDefinitions() map[string]Definition {
 	for target, sources := range map[string][]string{
 		"request-policies.routing":   {"models.channel-affinity"},
 		"request-policies.health":    {"models.routing-reliability"},
-		"request-policies.filtering": {"security.sensitive-words"},
+		"request-policies.filtering": nil,
 	} {
 		definition := scope(target)
 		for _, source := range sources {

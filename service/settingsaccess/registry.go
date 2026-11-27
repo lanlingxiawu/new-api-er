@@ -28,8 +28,6 @@ func CompatibilitySources(scope string) []string {
 		return []string{"models.routing-reliability", "models.channel-affinity"}
 	case "request-policies.health":
 		return []string{"models.routing-reliability"}
-	case "request-policies.filtering":
-		return []string{"security.sensitive-words"}
 	default:
 		return nil
 	}

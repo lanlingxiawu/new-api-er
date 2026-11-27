@@ -21,6 +21,19 @@ var retiredSensitiveOptionKeys = []string{
 	"StreamCacheQueueLength",
 }
 
+var ErrRetiredSensitiveOption = errors.New("retired sensitive word option")
+
+func isRetiredSensitiveOption(key string) bool {
+	// Some database collations also match case variants and trailing spaces.
+	key = strings.TrimSpace(key)
+	for _, retired := range retiredSensitiveOptionKeys {
+		if strings.EqualFold(key, retired) {
+			return true
+		}
+	}
+	return false
+}
+
 // MigrateSensitiveWords moves the words of the retired sensitive word check
 // into one global request-filter instance and deletes the check's options.
 // The instance is enabled when the check ran on prompts: both switches on.

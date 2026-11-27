@@ -807,6 +807,10 @@ func UpdateOption(c *gin.Context) {
 		err = model.UpdateOption(option.Key, option.Value.(string), model.RequestAuditChanges(c))
 	}
 	if err != nil {
+		if errors.Is(err, model.ErrRetiredSensitiveOption) {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
 		if strings.HasPrefix(option.Key, "infini_setting.") {
 			// Driver errors can contain rejected values; SQL logging owns their details.
 			logger.LogError(c, fmt.Sprintf("failed to persist Infini v2 credential (database error type=%T)", err))

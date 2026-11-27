@@ -31,6 +31,11 @@ func TestRegistryCoversEverySystemSettingsScope(t *testing.T) {
 }
 
 func TestOptionKeyAllowlist(t *testing.T) {
+	for _, scope := range []string{"security.sensitive-words", "request-policies.filtering"} {
+		for _, retired := range []string{"CheckSensitiveEnabled", "CheckSensitiveOnPromptEnabled", "StopOnSensitiveEnabled", "SensitiveWords", "StreamCacheQueueLength"} {
+			assert.False(t, AllowsOption(scope, retired))
+		}
+	}
 	assert.True(t, AllowsOption(ScopeModelSquareOrder, "model_square_setting.sort_mode"))
 	assert.False(t, AllowsGroup(ScopeModelSquareOrder, "model_square_setting", map[string]string{"sort_mode": "usage"}))
 	assert.True(t, AllowsOption("billing.payment", "payment_setting.epay_sign_type"))
