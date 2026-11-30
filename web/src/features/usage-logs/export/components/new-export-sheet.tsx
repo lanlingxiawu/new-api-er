@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Loader2, Save } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -65,15 +65,15 @@ import {
   getExportEstimate,
   getExportTemplates,
 } from '../api'
-import { usageExportFormatLabel } from '../types'
-import type {
-  AnomalyFilters,
-  ExportMode,
-  ExportOptions,
-  ExportTemplate,
-  ExportTemplatePurpose,
-  NumericFilters,
-  SummaryDimension,
+import {
+  usageExportFormatLabel,
+  type AnomalyFilters,
+  type ExportMode,
+  type ExportOptions,
+  type ExportTemplate,
+  type ExportTemplatePurpose,
+  type NumericFilters,
+  type SummaryDimension,
 } from '../types'
 import { ColumnPicker } from './column-picker'
 import { ExportFilterSelect } from './export-filter-select'
@@ -133,10 +133,14 @@ function NumberField({
   /** Shown under the input, e.g. the USD equivalent of a quota amount. */
   hint?: string
 }) {
+  const id = useId()
   return (
     <div className='space-y-1'>
-      <Label className='text-xs'>{label}</Label>
+      <Label htmlFor={id} className='text-xs'>
+        {label}
+      </Label>
       <Input
+        id={id}
         type='number'
         min={0}
         value={value ?? ''}
@@ -394,9 +398,24 @@ export function NewExportSheet({
   )
 
   // 数值条件跟着输入框逐字变化，和文本筛选一样要防抖，否则每敲一位都查一次库。
-  const debouncedNumeric = useDebounce(numeric, 500)
+  const thresholds = [...Object.values(numeric), anomaly.min_retry_count]
+  let filterError = ''
+  if (
+    thresholds.some((v) => typeof v === 'number' && !Number.isSafeInteger(v))
+  ) {
+    filterError = t('Enter a whole number.')
+  } else if (thresholds.some((v) => typeof v === 'number' && v < 0)) {
+    filterError = t('Must be greater than or equal to 0')
+  } else if (
+    numeric.completion_tokens_min != null &&
+    numeric.completion_tokens_max != null &&
+    numeric.completion_tokens_min > numeric.completion_tokens_max
+  ) {
+    filterError = t('Minimum must not exceed maximum')
+  }
 
-  const { data: estimate } = useQuery({
+  const debouncedNumeric = useDebounce(filterError ? null : numeric, 500)
+  const { data: estimate, isError: estimateFailed } = useQuery({
     queryKey: [
       'log-export-estimate',
       range.start?.getTime(),
@@ -424,7 +443,12 @@ export function NewExportSheet({
         has_row_filter: hasRowFilter || undefined,
         ...debouncedNumeric,
       }),
-    enabled: open && rangeReady && !rangeTooLong,
+    enabled:
+      open &&
+      rangeReady &&
+      !rangeTooLong &&
+      !filterError &&
+      debouncedNumeric !== null,
     staleTime: 60 * 1000,
   })
 
@@ -439,6 +463,17 @@ export function NewExportSheet({
   // 照旧说「约 N 行」会让人以为那就是最终行数，实际可能只导出几百行。
   const estimateCopy = useMemo(() => {
     const rows = estRows.toLocaleString()
+    if (estimateFailed || estimate?.available === false) {
+      return t('Row estimate unavailable')
+    }
+    if (!estimate) return ''
+    if (estRows === 0) return t('No matching results')
+    if (estCapped) {
+      return t(
+        'Estimate stopped after {{rows}} matching rows before row-level filters.',
+        { rows }
+      )
+    }
     if (mode === 'summary') {
       // 汇总模式说「N 行 / M 个分片」会被当成产出规模，实际产出只有几十行。
       return t('Scans about {{rows}} rows', { rows })
@@ -446,17 +481,11 @@ export function NewExportSheet({
     if (estimate?.upper_bound) {
       return t('At most {{rows}} rows before anomaly filtering', { rows })
     }
-    if (estCapped) {
-      return t('Over {{rows}} rows · {{parts}} part(s) or more', {
-        rows,
-        parts: estParts,
-      })
-    }
     return t('About {{rows}} rows · {{parts}} part(s)', {
       rows,
       parts: estParts,
     })
-  }, [mode, estimate?.upper_bound, estCapped, estRows, estParts, t])
+  }, [mode, estimate, estimateFailed, estCapped, estRows, estParts, t])
 
   const createJob = useMutation({
     mutationFn: async () => {
@@ -539,6 +568,7 @@ export function NewExportSheet({
   const canSubmit =
     rangeReady &&
     !rangeTooLong &&
+    !filterError &&
     (mode === 'summary' || exportColumns.length > 0) &&
     ratioValid &&
     !rawOptionsConflict &&
@@ -625,16 +655,6 @@ export function NewExportSheet({
                   label={t('Model')}
                   value={model}
                   onChange={setModel}
-                  start={
-                    range.start
-                      ? Math.floor(range.start.getTime() / 1000)
-                      : undefined
-                  }
-                  end={
-                    range.end
-                      ? Math.floor(range.end.getTime() / 1000)
-                      : undefined
-                  }
                 />
               </div>
               <div className='space-y-1'>
@@ -643,7 +663,10 @@ export function NewExportSheet({
                   field='username'
                   label={t('User')}
                   value={username}
-                  onChange={setUsername}
+                  onChange={(next) => {
+                    if (next !== username) setToken('')
+                    setUsername(next)
+                  }}
                 />
               </div>
               <div className='space-y-1'>
@@ -653,16 +676,8 @@ export function NewExportSheet({
                   label={t('Token')}
                   value={token}
                   onChange={setToken}
-                  start={
-                    range.start
-                      ? Math.floor(range.start.getTime() / 1000)
-                      : undefined
-                  }
-                  end={
-                    range.end
-                      ? Math.floor(range.end.getTime() / 1000)
-                      : undefined
-                  }
+                  key={username}
+                  username={username}
                 />
               </div>
               <div className='space-y-1'>
@@ -673,16 +688,6 @@ export function NewExportSheet({
                   showId
                   value={channel}
                   onChange={setChannel}
-                  start={
-                    range.start
-                      ? Math.floor(range.start.getTime() / 1000)
-                      : undefined
-                  }
-                  end={
-                    range.end
-                      ? Math.floor(range.end.getTime() / 1000)
-                      : undefined
-                  }
                 />
               </div>
               <div className='space-y-1'>
@@ -692,16 +697,6 @@ export function NewExportSheet({
                   label={t('Group')}
                   value={group}
                   onChange={setGroup}
-                  start={
-                    range.start
-                      ? Math.floor(range.start.getTime() / 1000)
-                      : undefined
-                  }
-                  end={
-                    range.end
-                      ? Math.floor(range.end.getTime() / 1000)
-                      : undefined
-                  }
                 />
               </div>
             </div>
@@ -1164,7 +1159,12 @@ export function NewExportSheet({
         </div>
 
         <SheetFooter className='flex-row items-center justify-end gap-2'>
-          {estRows > 0 && (
+          {filterError && (
+            <p role='alert' className='text-destructive mr-auto text-xs'>
+              {filterError}
+            </p>
+          )}
+          {!filterError && rangeReady && !rangeTooLong && estimateCopy && (
             <span className='text-muted-foreground mr-auto text-xs'>
               {estimateCopy}
             </span>

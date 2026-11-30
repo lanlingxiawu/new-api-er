@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -164,6 +170,35 @@ function showSheet() {
   )
   return view
 }
+
+it('rejects fractional thresholds and reversed output limits before submission', async () => {
+  const user = userEvent.setup()
+  showSheet()
+  await user.click(screen.getByText('Troubleshooting filters'))
+  const min = screen.getByRole('spinbutton', { name: 'Min output tokens' })
+  const max = screen.getByRole('spinbutton', { name: 'Max output tokens' })
+  const submit = screen.getByRole('button', { name: 'Start export' })
+  fireEvent.change(min, { target: { value: '1.5' } })
+  expect(submit).toBeDisabled()
+  fireEvent.change(min, { target: { value: '2' } })
+  fireEvent.change(max, { target: { value: '1' } })
+  expect(submit).toBeDisabled()
+  fireEvent.change(max, { target: { value: '2' } })
+  expect(submit).toBeEnabled()
+})
+
+it.each([
+  [{ rows: 0, available: true }, 'No matching results'],
+  [{ rows: 0, available: false }, 'Row estimate unavailable'],
+  [
+    { rows: 10, capped: true, upper_bound: true },
+    'Estimate stopped after 10 matching rows before row-level filters.',
+  ],
+])('explains estimate %j', async (response, label) => {
+  mocks.estimate.mockResolvedValue(response)
+  showSheet()
+  expect(await screen.findByText(String(label))).toBeVisible()
+})
 
 it('submits an explicit zero override without changing filters or requesting another estimate', async () => {
   const user = userEvent.setup()

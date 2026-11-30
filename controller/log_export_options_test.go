@@ -152,3 +152,55 @@ func TestExportUserOptionsSearchIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestAdminExportCatalogOptions(t *testing.T) {
+	if model.DB == nil {
+		employeeExportFilterTestDB(t)
+		require.NoError(t, model.DB.AutoMigrate(&model.Token{}, &model.Ability{}))
+	}
+	user := mkUser(t, nil)
+	other := mkUser(t, nil)
+	prefix := fmt.Sprintf("picker_%d", user.Id)
+	for i := 0; i < 51; i++ {
+		mkToken(t, user.Id, func(token *model.Token) { token.Name = fmt.Sprintf("%s-%02d", prefix, i) })
+	}
+	mkToken(t, other.Id, func(token *model.Token) { token.Name = prefix + "-other" })
+	mkToken(t, user.Id, func(token *model.Token) { token.Name = prefix + "-00" })
+	special := prefix + "-!_100%"
+	mkToken(t, other.Id, func(token *model.Token) { token.Name = special })
+	mkToken(t, other.Id, func(token *model.Token) { token.Name = prefix + "-!x100x" })
+	deleted := mkToken(t, other.Id, func(token *model.Token) { token.Name = prefix + "-deleted" })
+	require.NoError(t, model.DB.Delete(deleted).Error)
+	ability := model.Ability{Group: "default", ChannelId: user.Id, Model: prefix, Enabled: true}
+	require.NoError(t, model.DB.Create(&ability).Error)
+	t.Cleanup(func() { model.DB.Delete(&ability) })
+	for _, tc := range []struct {
+		query       string
+		count       int
+		first, next string
+	}{
+		{"field=model_name&keyword=" + prefix, 1, prefix, ""},
+		{"field=token_name&username=" + user.Username + "&keyword=" + prefix, 50, prefix + "-00", prefix + "-49"},
+		{"field=token_name&username=" + user.Username + "&keyword=" + prefix + "&cursor=" + prefix + "-49", 1, prefix + "-50", ""},
+		{"field=token_name&keyword=" + prefix + "-other", 1, prefix + "-other", ""},
+		{"field=token_name&keyword=" + url.QueryEscape(strings.ToUpper(special)), 1, special, ""},
+		{"field=token_name&keyword=" + deleted.Name, 0, "", ""},
+		{"field=token_name&username=" + user.Username + "&keyword=" + prefix + "-other", 0, "", ""},
+		{"field=group&keyword=default", 1, "default", ""},
+	} {
+		ctx, rec := newCtx(t, http.MethodGet, "/api/log/export/options?"+tc.query, nil)
+		GetLogExportFilterOptions(ctx)
+		response := decodeResp(t, rec)
+		require.True(t, response.Success, response.Message)
+		var page struct {
+			Items []model.LogExportFilterOption
+			Next  string `json:"next_cursor"`
+		}
+		require.NoError(t, common.Unmarshal(response.Data, &page))
+		require.Len(t, page.Items, tc.count)
+		if tc.count > 0 {
+			require.Equal(t, model.LogExportFilterOption{Value: tc.first, Label: tc.first}, page.Items[0])
+		}
+		require.Equal(t, tc.next, page.Next)
+	}
+}

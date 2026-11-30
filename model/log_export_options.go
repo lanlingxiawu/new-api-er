@@ -73,6 +73,45 @@ func LogExportChannelOptions(ctx context.Context, keyword, cursor string) ([]Log
 	return items, next, nil
 }
 
+// LogExportNameOptions pages distinct catalog names in the same order as its cursor.
+func LogExportNameOptions(ctx context.Context, field, keyword, cursor, username string) ([]LogExportFilterOption, string, error) {
+	query := DB.WithContext(ctx)
+	var column string
+	switch field {
+	case "model_name":
+		column = "model"
+		query = query.Model(&Ability{})
+	case "token_name":
+		column = "name"
+		query = query.Model(&Token{})
+		if username != "" {
+			owner := DB.Model(&User{}).Select("id").Where("username = ?", username)
+			query = query.Where("user_id IN (?)", owner)
+		}
+	default:
+		return nil, "", ErrEmployeeExportInvalid
+	}
+	query = query.Where(column+" > ?", cursor)
+	if search := strings.ToLower(strings.TrimSpace(keyword)); search != "" {
+		pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(search)
+		query = query.Where("LOWER("+column+") LIKE ? ESCAPE '!'", "%"+pattern+"%")
+	}
+	var names []string
+	if err := query.Distinct(column).Order(column).Limit(51).Pluck(column, &names).Error; err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(names) > 50 {
+		names = names[:50]
+		next = names[49]
+	}
+	items := make([]LogExportFilterOption, 0, len(names))
+	for _, name := range names {
+		items = append(items, LogExportFilterOption{Value: name, Label: name})
+	}
+	return items, next, nil
+}
+
 // LogExportFilterOptions samples a bounded keyset page, never a full-table DISTINCT.
 func LogExportFilterOptions(ctx context.Context, filter LogExportFilter, field, keyword, cursor string, customerIDs []int) ([]LogExportFilterOption, string, error) {
 	fields := map[string]string{"model_name": "model_name", "token_name": "token_name", "group": logGroupCol, "channel": "channel_id"}

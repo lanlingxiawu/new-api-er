@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,6 +24,32 @@ func GetLogExportFilterOptions(c *gin.Context) {
 	field, keyword := c.Query("field"), c.Query("keyword")
 	if len(keyword) > 128 {
 		employeeExportError(c, model.ErrEmployeeExportInvalid)
+		return
+	}
+	if !employee && field == "group" {
+		names := make([]string, 0)
+		search := strings.ToLower(strings.TrimSpace(keyword))
+		for name := range ratio_setting.GetGroupRatioCopy() {
+			if name != "" && name != "auto" && strings.Contains(strings.ToLower(name), search) {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		items := make([]model.LogExportFilterOption, 0, len(names))
+		for _, name := range names {
+			items = append(items, model.LogExportFilterOption{Value: name, Label: name})
+		}
+		common.ApiSuccess(c, gin.H{"items": items, "next_cursor": ""})
+		return
+	}
+	if !employee && (field == "model_name" || field == "token_name") {
+		items, next, err := model.LogExportNameOptions(ctx, field, keyword, c.Query("cursor"), c.Query("username"))
+		if err != nil {
+			logger.LogError(c, "failed to list export name options: "+err.Error())
+			common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"items": items, "next_cursor": next})
 		return
 	}
 	if field == "channel" {

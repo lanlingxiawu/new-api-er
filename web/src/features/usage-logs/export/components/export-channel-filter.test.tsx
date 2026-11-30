@@ -148,3 +148,98 @@ it('searches by channel name and uses its numeric ID for estimation and export',
     )
   )
 })
+
+it('searches all configured groups locally and accepts a historical name', async () => {
+  mocks.request.mockImplementation(async (_method, url: string) => {
+    const params = new URL(url, 'http://localhost').searchParams
+    expect(params.has('start_timestamp')).toBe(false)
+    return {
+      items: [{ value: 'Quiet group', label: 'Quiet group' }],
+      next_cursor: '',
+    }
+  })
+  const user = userEvent.setup()
+  const change = vi.fn()
+  renderWithQuery(
+    <ExportFilterSelect
+      field='group'
+      label='Group'
+      value=''
+      onChange={change}
+    />
+  )
+  const input = screen.getByRole('combobox', { name: 'Group' })
+  await user.type(input, 'Quiet')
+  await user.click(await screen.findByRole('option', { name: 'Quiet group' }))
+  expect(change).toHaveBeenLastCalledWith('Quiet group')
+  await user.type(input, 'archived')
+  expect(change).toHaveBeenLastCalledWith('archived')
+  expect(mocks.request).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the username returned for an exact numeric user ID', async () => {
+  mocks.request.mockImplementation(async (_method, url: string) => ({
+    items: url.includes('keyword=123')
+      ? [{ value: 'alice', label: 'Alice' }]
+      : [],
+    next_cursor: '',
+  }))
+  const user = userEvent.setup()
+  const change = vi.fn()
+  renderWithQuery(
+    <ExportFilterSelect
+      field='username'
+      label='User'
+      value=''
+      onChange={change}
+    />
+  )
+  await user.type(screen.getByRole('combobox', { name: 'User' }), '123')
+  await user.click(await screen.findByRole('option', { name: 'Alice' }))
+  expect(change).toHaveBeenCalledWith('alice')
+})
+
+it('scopes token suggestions to the chosen user and clears the token when the user changes', async () => {
+  mocks.request.mockImplementation(async (_method, url: string) => {
+    const params = new URL(url, 'http://localhost').searchParams
+    let values: string[] = []
+    if (params.get('field') === 'username') values = ['alice', 'bob']
+    if (
+      params.get('field') === 'token_name' &&
+      params.get('username') === 'alice'
+    ) {
+      values = ['alice key']
+    }
+    return {
+      items: values.map((value) => ({ value, label: value })),
+      next_cursor: '',
+    }
+  })
+  const user = userEvent.setup()
+  renderWithQuery(
+    <NewExportSheet
+      open
+      onOpenChange={vi.fn()}
+      prefill={{ start: new Date('2026-11-01'), end: new Date('2026-11-02') }}
+    />
+  )
+  const owner = screen.getByRole('combobox', { name: 'User' })
+  await user.click(owner)
+  await user.click(await screen.findByRole('option', { name: 'alice' }))
+  await user.click(screen.getByRole('combobox', { name: 'Token' }))
+  await user.click(await screen.findByRole('option', { name: 'alice key' }))
+  await waitFor(() =>
+    expect(mocks.estimate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ username: 'alice', token_name: 'alice key' })
+    )
+  )
+  await user.click(owner)
+  await user.click(await screen.findByRole('option', { name: 'bob' }))
+  expect(screen.getByRole('combobox', { name: 'Token' })).toHaveValue('')
+  await user.click(screen.getByRole('button', { name: 'Start export' }))
+  await waitFor(() =>
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ username: 'bob', token_name: undefined })
+    )
+  )
+})

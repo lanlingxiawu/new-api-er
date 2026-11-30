@@ -21,6 +21,7 @@ interface Props {
   customerIds?: number[]
   templateId?: string
   logType?: number
+  username?: string
   disabled?: boolean
   showId?: boolean
 }
@@ -29,9 +30,12 @@ export function ExportFilterSelect(props: Props) {
   const { t } = useTranslation()
   const id = useId()
   const userId = useAuthStore((state) => state.auth.user?.id)
+  const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [keyword, setKeyword] = useState('')
   const [selected, setSelected] = useState<{ value: string; label: string }>()
+  const localGroupSearch = !props.base && props.field === 'group'
+  const customName = ['group', 'model_name', 'token_name'].includes(props.field)
   useEffect(() => {
     const timer = setTimeout(() => setKeyword(search), 300)
     return () => clearTimeout(timer)
@@ -47,6 +51,7 @@ export function ExportFilterSelect(props: Props) {
       props.customerIds,
       props.templateId,
       props.logType,
+      props.username,
       keyword,
     ],
     initialPageParam: '',
@@ -59,6 +64,7 @@ export function ExportFilterSelect(props: Props) {
       if (props.start) params.set('start_timestamp', String(props.start))
       if (props.end) params.set('end_timestamp', String(props.end))
       if (props.templateId) params.set('template_id', props.templateId)
+      if (props.username) params.set('username', props.username)
       if (props.logType != null) params.set('type', String(props.logType))
       for (const id of props.customerIds ?? []) {
         params.append('customer_ids', String(id))
@@ -78,7 +84,11 @@ export function ExportFilterSelect(props: Props) {
     },
     enabled:
       !props.disabled &&
-      (['customer', 'username', 'channel'].includes(props.field) ||
+      (Boolean(props.base) ||
+        !['model_name', 'token_name'].includes(props.field) ||
+        open) &&
+      (!props.base ||
+        ['customer', 'username', 'channel'].includes(props.field) ||
         Boolean(props.start && props.end && props.end >= props.start)),
     getNextPageParam: (page) => page.next_cursor || undefined,
     staleTime: 30_000,
@@ -148,10 +158,14 @@ export function ExportFilterSelect(props: Props) {
             id={id}
             disabled={props.disabled}
             options={options}
-            filterOptions={props.field !== 'channel'}
+            filterOptions={
+              localGroupSearch || Boolean(props.base && customName)
+            }
+            allowCustomValue={customName}
+            onOpenChange={setOpen}
             value={props.value}
             placeholder={props.label}
-            onSearchValueChange={setSearch}
+            onSearchValueChange={localGroupSearch ? undefined : setSearch}
             emptyText={
               query.isFetching ? t('Loading...') : t('No results found')
             }
