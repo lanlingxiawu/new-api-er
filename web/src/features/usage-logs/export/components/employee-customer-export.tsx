@@ -49,6 +49,7 @@ import {
   exportRequest,
   type EmployeeExportCapabilities,
 } from '../employee-api'
+import { usageExportFormatLabel } from '../types'
 import { EmployeeExportJobs } from './employee-export-jobs'
 import {
   EmployeeTroubleshootingFilters,
@@ -462,7 +463,9 @@ function EmployeeExportForm(props: {
               <div className='flex flex-wrap items-center justify-between gap-2'>
                 <h3 className='text-sm font-medium'>{t('Output')}</h3>
                 <div className='flex gap-2'>
-                  <Badge variant='outline'>CSV.GZ</Badge>
+                  <Badge variant='outline'>
+                    {usageExportFormatLabel(template.mode)}
+                  </Badge>
                   <Badge variant='secondary'>
                     {t(MODE_LABELS[template.mode])}
                   </Badge>

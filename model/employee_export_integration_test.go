@@ -227,7 +227,7 @@ func TestEmployeeExportWorkerScopeAndSummary(t *testing.T) {
 	detailRows, _ := readCSVGz(t, job.Parts[0].Path)
 	require.Equal(t, []string{"User", "Cost (USD)"}, detailRows[0])
 	require.ElementsMatch(t, []string{customer.Username, second.Username}, []string{detailRows[1][0], detailRows[2][0]})
-	rows, _ := readCSVGz(t, job.Parts[1].Path)
+	rows := readSummaryDetails(t, job.Parts[1].Path)
 	require.Len(t, rows, 3)
 	require.Len(t, rows[0], 6, "without a quota column the summary omits quota")
 	require.Equal(t, []string{"User", "Calls", "Input Tokens", "Output Tokens", "Total Tokens", "Cost (USD)"}, rows[0])
@@ -243,7 +243,7 @@ func TestEmployeeExportWorkerScopeAndSummary(t *testing.T) {
 	withQuota.Parts, withQuota.RowCount = nil, 0
 	withQuota.Columns = []string{"username", "quota", "cost_usd"}
 	require.NoError(t, runExportJob(t, &withQuota))
-	quotaRows, _ := readCSVGz(t, withQuota.Parts[1].Path)
+	quotaRows := readSummaryDetails(t, withQuota.Parts[1].Path)
 	require.Equal(t, []string{"User", "Calls", "Input Tokens", "Output Tokens", "Total Tokens", "Quota", "Cost (USD)"}, quotaRows[0])
 	require.Equal(t, "100", quotaRows[1][5])
 	// Empty scopes must fail before any unscoped scan.

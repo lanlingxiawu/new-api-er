@@ -1155,7 +1155,7 @@ func serveLogExportPart(c *gin.Context, job *model.LogExportJob, index int) {
 
 	filename := logExportPartFileName(job, part)
 	c.Header("Content-Disposition", logExportContentDisposition(filename))
-	if job.Format == model.LogExportFormatXlsx {
+	if part.EffectiveFormat(job) == model.LogExportFormatXlsx {
 		c.Header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	} else {
 		c.Header("Content-Type", "application/gzip")

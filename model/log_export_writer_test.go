@@ -152,6 +152,7 @@ func TestValidLogExportFormat(t *testing.T) {
 func TestJobIDFromExportFileName(t *testing.T) {
 	assert.Equal(t, "abc-def", jobIDFromExportFileName("log-export-abc-def-part-0001.csv.gz"))
 	assert.Equal(t, "abc", jobIDFromExportFileName("log-export-abc-part-0002.xlsx"))
+	assert.Equal(t, "abc", jobIDFromExportFileName("log-export-abc-summary-0002.xlsx"))
 	assert.Equal(t, "", jobIDFromExportFileName("unrelated-file.csv.gz"))
 	assert.Equal(t, "", jobIDFromExportFileName("log-export-nopart.csv.gz"))
 }

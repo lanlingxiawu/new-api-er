@@ -1,9 +1,12 @@
 package controller
 
 import (
+	"archive/zip"
+	"bytes"
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -179,6 +182,29 @@ func TestLogExportContentDisposition_EncodesNonASCII(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "attachment", disposition)
 	assert.Equal(t, "alice_客户对账单_2026-09-01至2026-09-30.csv.gz", params["filename"])
+}
+
+func TestLogExportMixedFormatDownloads(t *testing.T) {
+	job := fileNameJob("zh-CN")
+	dir := t.TempDir()
+	job.Parts = []model.LogExportPart{
+		{Index: 1, Path: filepath.Join(dir, "detail.csv.gz")},
+		{Index: 2, Path: filepath.Join(dir, "summary.xlsx"), Kind: model.LogExportPartKindSummary, Format: model.LogExportFormatXlsx},
+	}
+	for _, part := range job.Parts {
+		require.NoError(t, os.WriteFile(part.Path, []byte("part"), 0600))
+	}
+	c, rec := newCtx(t, http.MethodGet, "/download", nil)
+	serveLogExportPart(c, job, 2)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", rec.Header().Get("Content-Type"))
+	c, rec = newCtx(t, http.MethodGet, "/download", nil)
+	serveLogExportZip(c, job)
+	archive, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	require.NoError(t, err)
+	require.Len(t, archive.File, 2)
+	require.True(t, strings.HasSuffix(archive.File[0].Name, ".csv.gz"))
+	require.True(t, strings.HasSuffix(archive.File[1].Name, "_汇总.xlsx"))
 }
 
 // 不指定分片下载时：单个分片直接给文件，多个分片才打 zip。管理员导出中心指定分片、

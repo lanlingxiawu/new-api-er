@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"errors"
-	"math"
 	"os"
 	"slices"
 	"sort"
@@ -11,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
@@ -171,66 +169,11 @@ func (a *logSummaryAccumulator) AddQuota(l *Log, quota int) error {
 		row = &logSummaryRow{}
 		a.rows[key] = row
 	}
-	row.Calls++
-	row.PromptTokens += int64(l.PromptTokens)
-	row.CompletionTokens += int64(l.CompletionTokens)
-	if quota > 0 && row.Quota > math.MaxInt64-int64(quota) {
-		return ErrLogExportReprice
-	}
-	row.Quota += int64(quota)
-	return nil
+	return row.accumulate(logSummaryRow{Calls: 1, PromptTokens: int64(l.PromptTokens), CompletionTokens: int64(l.CompletionTokens), Quota: int64(quota)})
 }
 
 // Groups 返回当前累计的分组数。
 func (a *logSummaryAccumulator) Groups() int { return len(a.rows) }
-
-// Header 返回聚合文件的表头（维度列 + 指标列）。
-func (a *logSummaryAccumulator) Header(translate func(string) string) []string {
-	out := make([]string, 0, len(a.dims)+len(logSummaryMetrics))
-	for _, dim := range a.dims {
-		out = append(out, translate(logSummaryDimI18nKey(dim)))
-	}
-	for _, metric := range logSummaryMetrics {
-		out = append(out, translate(logSummaryMetricI18nKey(metric)))
-	}
-	return out
-}
-
-// Rows 把聚合结果整理成可写出的行，按维度值字典序排序，保证同样的数据
-// 每次导出得到同样的文件。
-func (a *logSummaryAccumulator) Rows() [][]string {
-	keys := make([]logSummaryKey, 0, len(a.rows))
-	for key := range a.rows {
-		keys = append(keys, key)
-	}
-	sort.Slice(keys, func(i, j int) bool {
-		return summaryKeyLess(keys[i], keys[j])
-	})
-
-	out := make([][]string, 0, len(keys))
-	for _, key := range keys {
-		row := a.rows[key]
-		cells := make([]string, 0, len(a.dims)+len(logSummaryMetrics))
-		for _, dim := range a.dims {
-			cells = append(cells, summaryDimValue(key, dim))
-		}
-		total := row.PromptTokens + row.CompletionTokens
-		usd := common.QuotaToUSD(row.Quota)
-		if a.quotaPerUnit > 0 {
-			usd = float64(row.Quota) / a.quotaPerUnit
-		}
-		cells = append(cells,
-			strconv.FormatInt(row.Calls, 10),
-			strconv.FormatInt(row.PromptTokens, 10),
-			strconv.FormatInt(row.CompletionTokens, 10),
-			strconv.FormatInt(total, 10),
-			strconv.FormatInt(row.Quota, 10),
-			strconv.FormatFloat(usd, 'f', 6, 64),
-		)
-		out = append(out, cells)
-	}
-	return out
-}
 
 func summaryDimValue(key logSummaryKey, dim string) string {
 	switch dim {
@@ -300,7 +243,8 @@ func NormalizeLogSummaryDimensions(dims []string, isAdmin bool) []string {
 
 // GetLogSummaryMaxGroups 组合数上限，超限时任务失败而不是把进程 OOM 掉。
 func GetLogSummaryMaxGroups() int {
-	return operation_setting.GetLogExportSetting().GetSummaryMaxGroups()
+	setting := operation_setting.GetLogExportSetting()
+	return min(setting.GetSummaryMaxGroups(), setting.GetXlsxMaxRows())
 }
 
 // summaryScanFields 聚合导出实际需要的数据库列。
@@ -390,7 +334,7 @@ func writeLogExportSummary(ctx context.Context, job *LogExportJob, repricer *log
 	}
 
 	// 分片写出与登记同 mode=both 共用一份实现。
-	if err := appendLogExportSummaryPart(job, acc, translate); err != nil {
+	if err := appendLogExportSummaryPart(ctx, job, acc, translate); err != nil {
 		return err
 	}
 	job.RowCount = job.Parts[len(job.Parts)-1].Rows
@@ -402,51 +346,30 @@ func writeLogExportSummary(ctx context.Context, job *LogExportJob, repricer *log
 //
 // 供「明细 + 汇总」模式复用：明细分片写完之后再追加一个汇总分片，
 // 两者同在一个 zip 里，靠文件名区分。
-func appendLogExportSummaryPart(job *LogExportJob, acc *logSummaryAccumulator, translate func(string) string) error {
-	// 员工任务的汇总只在模板勾选了「额度」列时才输出额度，与明细保持一致；
-	// 管理员任务始终输出。
-	dropQuota := job.EmployeeScope != nil && !slices.Contains(job.Columns, "quota")
-	quotaIndex := len(acc.dims) + 4
-	var header []string
-	if job.Options.Header {
-		header = acc.Header(translate)
-		if dropQuota {
-			header = append(header[:quotaIndex], header[quotaIndex+1:]...)
-		}
-	}
-	writerOpts := LogExportWriterOptions{
-		CSVBOM:    job.Options.CSVBOM,
-		Header:    header,
-		GzipLevel: operation_setting.GetLogExportSetting().GetGzipLevel(),
-	}
-	index := len(job.Parts) + 1
-	path := LogExportSummaryPartFilePath(job.JobID, index, job.Format)
-	writer, err := newLogExportPartWriter(path, job.Format, writerOpts)
-	if err != nil {
+func appendLogExportSummaryPart(ctx context.Context, job *LogExportJob, acc *logSummaryAccumulator, translate func(string) string) error {
+	if err := CheckLogExportDiskSpace(); err != nil {
 		return err
 	}
-	rows := acc.Rows()
-	for _, row := range rows {
-		if dropQuota {
-			row = append(row[:quotaIndex], row[quotaIndex+1:]...)
-		}
-		if err := writer.WriteRow(row); err != nil {
-			_, _ = writer.Close()
-			_ = os.Remove(path)
-			return err
-		}
+	index := len(job.Parts) + 1
+
+	path := LogExportSummaryPartFilePath(job.JobID, index, LogExportFormatXlsx)
+	if err := writeSummaryWorkbook(ctx, path, job, acc, translate); err != nil {
+		_ = os.Remove(path)
+		return err
 	}
-	bytes, err := writer.Close()
+	info, err := os.Stat(path)
 	if err != nil {
 		_ = os.Remove(path)
 		return err
 	}
+	bytes := info.Size()
 	job.BytesOut += bytes
 	job.Parts = append(job.Parts, LogExportPart{
 		Index:     index,
 		Kind:      LogExportPartKindSummary,
+		Format:    LogExportFormatXlsx,
 		Path:      path,
-		Rows:      int64(len(rows)),
+		Rows:      int64(acc.Groups()),
 		Bytes:     bytes,
 		StartTime: job.Filters.StartTimestamp,
 		EndTime:   job.Filters.EndTimestamp,

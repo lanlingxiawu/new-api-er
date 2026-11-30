@@ -54,6 +54,7 @@ import { LOG_TYPE_FILTERS } from '../../constants'
 import { deleteExportJob, downloadExportPart, getExportJobs } from '../api'
 import {
   EXPORT_SOURCE_LABELS,
+  exportJobFormatLabel,
   type ExportJobPage,
   type ExportJob,
   type ExportJobStatus,
@@ -509,7 +510,7 @@ export function ExportTaskList(props: {
                         {t('Format')}
                       </div>
                     )}
-                    {job.format === 'xlsx' ? 'xlsx' : 'csv.gz'}
+                    {exportJobFormatLabel(job)}
                     {job.format_downgraded && (
                       <div className='text-muted-foreground'>
                         {t('Switched from Excel')}
@@ -687,6 +688,7 @@ export function ExportTaskList(props: {
                                             .unix(part.end_time)
                                             .format('MM-DD HH:mm')}`}
                                       {' · '}
+                                      {part.format === 'xlsx' ? 'XLSX · ' : ''}
                                       {formatBytes(part.bytes)}
                                     </span>
                                   </div>

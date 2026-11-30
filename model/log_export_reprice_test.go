@@ -188,6 +188,12 @@ func repriceTestLogDB(t *testing.T) {
 	previousDB, previousKind := LOG_DB, common.LogDatabaseType()
 	LOG_DB = db
 	common.SetLogDatabaseType(kind)
+	previousGroup := logGroupCol
+	logGroupCol = "`group`"
+	if kind == common.DatabaseTypePostgreSQL {
+		logGroupCol = `"group"`
+	}
+	t.Cleanup(func() { logGroupCol = previousGroup })
 	require.NoError(t, db.AutoMigrate(&Log{}))
 	versionQuery := "SELECT version()"
 	if kind == common.DatabaseTypeSQLite {
@@ -232,9 +238,9 @@ func TestWriteLogExportGroupRatioOverride(t *testing.T) {
 				require.Equal(t, []string{"1000", "0.002", ""}, rows[4])
 			}
 			if mode != LogExportModeDetail {
-				rows, _ := readCSVGz(t, job.Parts[len(job.Parts)-1].Path)
+				rows := readSummaryDetails(t, job.Parts[len(job.Parts)-1].Path)
 				require.Equal(t, "3125", rows[1][5])
-				require.Equal(t, "0.006250", rows[1][6])
+				require.Equal(t, "0.00625", rows[1][6])
 			}
 		})
 	}

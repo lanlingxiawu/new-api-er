@@ -19,6 +19,25 @@ For commercial licensing, please contact support@quantumnous.com
 
 export type ExportFormat = 'csv_gz' | 'xlsx'
 
+export function usageExportFormatLabel(mode?: ExportMode) {
+  if (mode === 'summary') return 'XLSX'
+  if (mode === 'both') return 'CSV.GZ + XLSX'
+  return 'CSV.GZ'
+}
+
+export function exportJobFormatLabel(job: ExportJob) {
+  if (job.format === 'xlsx') return 'XLSX'
+  if (
+    job.mode === 'both' &&
+    (job.status === 'pending' ||
+      job.status === 'running' ||
+      job.parts?.some((part) => part.format === 'xlsx'))
+  ) {
+    return usageExportFormatLabel('both')
+  }
+  return 'CSV.GZ'
+}
+
 export type ExportJobStatus =
   | 'pending'
   | 'running'
@@ -166,6 +185,7 @@ export interface ExportPart {
    * shows two indistinguishable "Part N" entries and the aggregate — far fewer
    * rows, spanning the whole range — reads as if something went wrong.
    */
+  format?: ExportFormat
   kind?: 'detail' | 'summary'
   rows: number
   bytes: number

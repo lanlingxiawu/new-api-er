@@ -65,6 +65,7 @@ import {
   getExportEstimate,
   getExportTemplates,
 } from '../api'
+import { usageExportFormatLabel } from '../types'
 import type {
   AnomalyFilters,
   ExportMode,
@@ -223,7 +224,8 @@ export function NewExportSheet({
   // 明细 vs 聚合汇总。两者共用全部筛选条件，只是产出形态不同：
   // 明细一行一条日志，汇总按维度归并。
   const [mode, setMode] = useState<ExportMode>('detail')
-  const [summaryDims, setSummaryDims] = useState<SummaryDimension[]>(['date'])
+  const [selectedDims, setSelectedDims] = useState<SummaryDimension[]>()
+  const summaryDims = selectedDims ?? catalog?.summary_dimensions ?? []
   const [templateId, setTemplateId] = useState<string>('')
   const [columns, setColumns] = useState<string[]>([])
   const hasRawLog = columns.includes('log_raw')
@@ -233,7 +235,7 @@ export function NewExportSheet({
   const exportColumns = overrideEnabled
     ? columns.filter((key) => key !== 'other_raw')
     : columns
-  const format = 'csv_gz' as const
+  const format = mode === 'summary' ? 'xlsx' : 'csv_gz'
   const [options, setOptions] = useState<ExportOptions>({
     csv_bom: true,
     header: true,
@@ -995,10 +997,10 @@ export function NewExportSheet({
                       size='sm'
                       variant={active ? 'default' : 'outline'}
                       onClick={() =>
-                        setSummaryDims((prev) =>
+                        setSelectedDims(
                           active
-                            ? prev.filter((d) => d !== dim)
-                            : [...prev, dim]
+                            ? summaryDims.filter((d) => d !== dim)
+                            : [...summaryDims, dim]
                         )
                       }
                     >
@@ -1126,7 +1128,7 @@ export function NewExportSheet({
             <div className='grid gap-3 sm:grid-cols-2'>
               <div className='space-y-1'>
                 <Label>{t('File format')}</Label>
-                <p className='text-sm'>{t('CSV (gzip, recommended)')}</p>
+                <p className='text-sm'>{usageExportFormatLabel(mode)}</p>
               </div>
               <div className='space-y-1'>
                 <Label>{t('Timezone')}</Label>
@@ -1146,15 +1148,17 @@ export function NewExportSheet({
                 />
                 {t('Include header row')}
               </label>
-              <label className='flex items-center gap-2 text-sm'>
-                <Switch
-                  checked={options.csv_bom}
-                  onCheckedChange={(v) =>
-                    setOptions({ ...options, csv_bom: v })
-                  }
-                />
-                {t('Add BOM (Excel reads UTF-8 correctly)')}
-              </label>
+              {mode !== 'summary' && (
+                <label className='flex items-center gap-2 text-sm'>
+                  <Switch
+                    checked={options.csv_bom}
+                    onCheckedChange={(v) =>
+                      setOptions({ ...options, csv_bom: v })
+                    }
+                  />
+                  {t('Add BOM (Excel reads UTF-8 correctly)')}
+                </label>
+              )}
             </div>
           </section>
         </div>

@@ -7,7 +7,18 @@ import (
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/xuri/excelize/v2"
 )
+
+func readSummaryDetails(t *testing.T, path string) [][]string {
+	t.Helper()
+	f, err := excelize.OpenFile(path)
+	require.NoError(t, err)
+	defer f.Close()
+	rows, err := f.GetRows("Details", excelize.Options{RawCellValue: true})
+	require.NoError(t, err)
+	return rows
+}
 
 func summaryAcc(t *testing.T, dims []string, maxGroups int) *logSummaryAccumulator {
 	t.Helper()
@@ -32,18 +43,8 @@ func TestLogSummaryAccumulator_GroupsAndMetrics(t *testing.T) {
 	}
 	assert.Equal(t, 3, acc.Groups())
 
-	out := acc.Rows()
-	require.Len(t, out, 3)
-	// 按维度值排序：2026-09-18/claude, 2026-09-18/gpt-4o, 2026-09-19/gpt-4o
-	assert.Equal(t, []string{"2026-09-18", "claude", "1", "1", "1", "2", "10"}, out[0][:7])
-	assert.Equal(t, "2026-09-18", out[1][0])
-	assert.Equal(t, "gpt-4o", out[1][1])
-	assert.Equal(t, "2", out[1][2], "调用次数")
-	assert.Equal(t, "30", out[1][3], "输入 token 合计")
-	assert.Equal(t, "12", out[1][4], "输出 token 合计")
-	assert.Equal(t, "42", out[1][5], "总 token")
-	assert.Equal(t, "300", out[1][6], "额度合计")
-	assert.Equal(t, "2026-09-19", out[2][0])
+	assert.Equal(t, &logSummaryRow{Calls: 2, PromptTokens: 30, CompletionTokens: 12, Quota: 300}, acc.rows[logSummaryKey{Date: "2026-09-18", Model: "gpt-4o"}])
+	assert.Equal(t, &logSummaryRow{Calls: 1, PromptTokens: 3, CompletionTokens: 4, Quota: 30}, acc.rows[logSummaryKey{Date: "2026-09-19", Model: "gpt-4o"}])
 }
 
 // 天边界必须按导出时区切，而不是服务器时区——否则跨时区对账对不上。
@@ -54,13 +55,13 @@ func TestLogSummaryAccumulator_DateUsesExportTimezone(t *testing.T) {
 	utcAcc, err := newLogSummaryAccumulator([]string{LogSummaryDimDate}, time.UTC, 100)
 	require.NoError(t, err)
 	require.NoError(t, utcAcc.Add(&Log{CreatedAt: ts}))
-	assert.Equal(t, "2026-09-18", utcAcc.Rows()[0][0])
+	assert.Contains(t, utcAcc.rows, logSummaryKey{Date: "2026-09-18"})
 
 	shanghai := time.FixedZone("UTC+8", 8*3600)
 	shAcc, err := newLogSummaryAccumulator([]string{LogSummaryDimDate}, shanghai, 100)
 	require.NoError(t, err)
 	require.NoError(t, shAcc.Add(&Log{CreatedAt: ts}))
-	assert.Equal(t, "2026-09-19", shAcc.Rows()[0][0])
+	assert.Contains(t, shAcc.rows, logSummaryKey{Date: "2026-09-19"})
 }
 
 // 月度求和远超 int32：一天就能让 prompt_tokens 越过 20 亿。
@@ -73,11 +74,7 @@ func TestLogSummaryAccumulator_NoInt32Overflow(t *testing.T) {
 			ModelName: "m", PromptTokens: perRow, CompletionTokens: perRow, Quota: perRow,
 		}))
 	}
-	row := acc.Rows()[0]
-	assert.Equal(t, "6000000000", row[2], "输入 token 合计必须用 int64")
-	assert.Equal(t, "6000000000", row[3])
-	assert.Equal(t, "12000000000", row[4], "总 token")
-	assert.Equal(t, "6000000000", row[5], "额度合计")
+	assert.Equal(t, &logSummaryRow{Calls: 3, PromptTokens: 6000000000, CompletionTokens: 6000000000, Quota: 6000000000}, acc.rows[logSummaryKey{Model: "m"}])
 }
 
 // 组合数超限要带着可执行的提示失败，而不是把进程 OOM 掉。
@@ -131,8 +128,8 @@ func TestSummaryScanFields_NeverSelectsOther(t *testing.T) {
 
 // 端到端：聚合任务产出单文件，行数等于分组数。
 func TestWriteLogExport_SummaryEndToEnd(t *testing.T) {
-	requireLogDB(t)
-	enableRedis(t)
+	repriceTestLogDB(t)
+	useUserCacheMiniRedis(t)
 	fastExportSettings(t, nil)
 
 	username := uniq("sum")
@@ -157,7 +154,7 @@ func TestWriteLogExport_SummaryEndToEnd(t *testing.T) {
 	assert.EqualValues(t, 2, job.RowCount, "两个模型 = 两行")
 	assert.EqualValues(t, 6, job.ScannedRows)
 
-	rows, _ := readCSVGz(t, job.Parts[0].Path)
+	rows := readSummaryDetails(t, job.Parts[0].Path)
 	require.Len(t, rows, 3, "表头 + 两行")
 	assert.Equal(t, []string{"Model", "Calls", "Input Tokens", "Output Tokens",
 		"Total Tokens", "Quota", "Cost (USD)"}, rows[0])
@@ -169,8 +166,8 @@ func TestWriteLogExport_SummaryEndToEnd(t *testing.T) {
 
 // 聚合与明细共用同一套筛选：异常筛选也能用来做「按模型统计估算计费的单子」。
 func TestWriteLogExport_SummaryHonoursRowFilter(t *testing.T) {
-	requireLogDB(t)
-	enableRedis(t)
+	repriceTestLogDB(t)
+	useUserCacheMiniRedis(t)
 	fastExportSettings(t, nil)
 
 	username := uniq("sumfilter")
@@ -198,7 +195,7 @@ func TestWriteLogExport_SummaryHonoursRowFilter(t *testing.T) {
 
 	assert.EqualValues(t, 1, job.RowCount)
 	assert.EqualValues(t, 2, job.ScannedRows, "扫描两行，只聚合命中的那一行")
-	rows, _ := readCSVGz(t, job.Parts[0].Path)
+	rows := readSummaryDetails(t, job.Parts[0].Path)
 	require.Len(t, rows, 2)
 	assert.Equal(t, "1", rows[1][1], "只统计到 1 次调用")
 	assert.Equal(t, "100", rows[1][5], "额度只累加命中行")
@@ -221,8 +218,8 @@ func TestGetSummaryMaxGroups_Defaults(t *testing.T) {
 // 最关键的断言是 ScannedRows 只等于一遍数据量——分两次导出会把同一段日志扫两遍，
 // 而扫描正是整条链路上最贵的一步，这个模式存在的全部理由就是省掉那一遍。
 func TestWriteLogExport_BothModeScansOnceAndEmitsTwoKinds(t *testing.T) {
-	requireLogDB(t)
-	enableRedis(t)
+	repriceTestLogDB(t)
+	useUserCacheMiniRedis(t)
 	fastExportSettings(t, nil)
 
 	username := uniq("both")
@@ -266,7 +263,7 @@ func TestWriteLogExport_BothModeScansOnceAndEmitsTwoKinds(t *testing.T) {
 	assert.Equal(t, []string{"Time", "Model", "Quota"}, dRows[0])
 
 	// 汇总分片：表头 + 2 行，且列集与明细不同。
-	sRows, _ := readCSVGz(t, summary[0].Path)
+	sRows := readSummaryDetails(t, summary[0].Path)
 	require.Len(t, sRows, 3)
 	assert.Equal(t, []string{"Model", "Calls", "Input Tokens", "Output Tokens",
 		"Total Tokens", "Quota", "Cost (USD)"}, sRows[0])
@@ -278,8 +275,8 @@ func TestWriteLogExport_BothModeScansOnceAndEmitsTwoKinds(t *testing.T) {
 // 「明细 + 汇总」的汇总维度不在明细列里时，也必须把维度列查出来：
 // 漏查时该维度全为空，所有行被并成一组。
 func TestWriteLogExport_BothModeSelectsDimensionMissingFromColumns(t *testing.T) {
-	requireLogDB(t)
-	enableRedis(t)
+	repriceTestLogDB(t)
+	useUserCacheMiniRedis(t)
 	fastExportSettings(t, nil)
 
 	username := uniq("bothdim")
@@ -305,7 +302,7 @@ func TestWriteLogExport_BothModeSelectsDimensionMissingFromColumns(t *testing.T)
 		}
 	}
 	require.NotNil(t, summary)
-	rows, _ := readCSVGz(t, summary.Path)
+	rows := readSummaryDetails(t, summary.Path)
 	require.Len(t, rows, 3, "表头 + 两个分组")
 	assert.Equal(t, []string{"alpha", "beta"}, []string{rows[1][0], rows[2][0]})
 	assert.Equal(t, "2", rows[1][1])
@@ -313,8 +310,8 @@ func TestWriteLogExport_BothModeSelectsDimensionMissingFromColumns(t *testing.T)
 
 // 纯汇总模式产出的分片同样要标成 summary，否则下载后分不清。
 func TestWriteLogExport_SummaryOnlyPartIsTagged(t *testing.T) {
-	requireLogDB(t)
-	enableRedis(t)
+	repriceTestLogDB(t)
+	useUserCacheMiniRedis(t)
 	fastExportSettings(t, nil)
 
 	username := uniq("sumtag")

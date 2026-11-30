@@ -187,7 +187,7 @@ func sanitizeLogExportFileName(name string) string {
 // 拿到包的人不用逐个解开就能分清哪个是明细、哪个是汇总。
 func logExportPartFileName(job *model.LogExportJob, part *model.LogExportPart) string {
 	ext := ".csv.gz"
-	if job.Format == model.LogExportFormatXlsx {
+	if part.EffectiveFormat(job) == model.LogExportFormatXlsx {
 		ext = ".xlsx"
 	}
 	base := logExportFileBase(job)

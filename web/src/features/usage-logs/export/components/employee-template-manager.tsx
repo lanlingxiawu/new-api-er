@@ -43,7 +43,11 @@ import {
   type EmployeeExportTemplate,
 } from '../employee-api'
 import { TROUBLESHOOTING_FILTERS } from '../employee-filters'
-import type { ExportMode, SummaryDimension } from '../types'
+import {
+  usageExportFormatLabel,
+  type ExportMode,
+  type SummaryDimension,
+} from '../types'
 import { ColumnPicker } from './column-picker'
 
 const DIMENSIONS: { value: SummaryDimension; label: string }[] = [
@@ -174,7 +178,8 @@ export function EmployeeTemplateManager() {
                     <div className='mt-1 flex flex-wrap items-center gap-1.5'>
                       <Badge variant='secondary'>{t('Built-in')}</Badge>
                       <span className='text-muted-foreground text-xs'>
-                        CSV.GZ · {t(MODE_LABELS[tpl.mode])}
+                        {usageExportFormatLabel(tpl.mode)} ·{' '}
+                        {t(MODE_LABELS[tpl.mode])}
                       </span>
                     </div>
                   </div>
@@ -199,7 +204,8 @@ export function EmployeeTemplateManager() {
                         {tpl.enabled ? t('Enabled') : t('Disabled')}
                       </Badge>
                       <span className='text-muted-foreground text-xs'>
-                        CSV.GZ · {t(MODE_LABELS[tpl.mode])}
+                        {usageExportFormatLabel(tpl.mode)} ·{' '}
+                        {t(MODE_LABELS[tpl.mode])}
                       </span>
                     </div>
                   </div>
@@ -358,7 +364,7 @@ function EmployeeTemplateEditor(props: {
             <div className='grid gap-3 sm:grid-cols-2'>
               <div>
                 <Label htmlFor={`${id}-format`}>{t('Format')}</Label>
-                <p className='text-sm'>CSV (.csv.gz)</p>
+                <p className='text-sm'>{usageExportFormatLabel(draft.mode)}</p>
               </div>
               <div>
                 <Label htmlFor={`${id}-mode`}>{t('Output')}</Label>
@@ -460,7 +466,7 @@ function EmployeeTemplateEditor(props: {
             <div className='flex gap-4'>
               {(['header', 'csv_bom'] as const)
                 .filter(
-                  (field) => field !== 'csv_bom' || draft.format === 'csv_gz'
+                  (field) => field !== 'csv_bom' || draft.mode !== 'summary'
                 )
                 .map((field) => (
                   <Label key={field} className='flex items-center gap-2'>

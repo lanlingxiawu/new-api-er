@@ -298,6 +298,18 @@ func verifyRepriceLoadFiles(t *testing.T, job *LogExportJob, total int, override
 	detailRows, summaryRows := 0, 0
 	seenGroups := make(map[string]bool, 31)
 	for _, part := range job.Parts {
+		if part.Kind == LogExportPartKindSummary {
+			for _, row := range readSummaryDetails(t, part.Path)[1:] {
+				require.Len(t, row, 7)
+				want := expected[row[0]]
+				require.NotNil(t, want)
+				require.False(t, seenGroups[row[0]])
+				seenGroups[row[0]] = true
+				require.Equal(t, []string{row[0], strconv.FormatInt(want.calls, 10), strconv.FormatInt(want.prompt, 10), strconv.FormatInt(want.completion, 10), strconv.FormatInt(want.prompt+want.completion, 10), strconv.FormatInt(want.quota, 10), strconv.FormatFloat(float64(want.quota)/common.QuotaPerUnit, 'f', -1, 64)}, row)
+				summaryRows++
+			}
+			continue
+		}
 		f, err := os.Open(part.Path)
 		require.NoError(t, err)
 		gz, err := gzip.NewReader(f)
@@ -312,16 +324,7 @@ func verifyRepriceLoadFiles(t *testing.T, job *LogExportJob, total int, override
 				break
 			}
 			require.NoError(t, e)
-			if part.Kind == LogExportPartKindSummary {
-				require.Len(t, row, 7)
-				want := expected[row[0]]
-				require.NotNil(t, want)
-				require.False(t, seenGroups[row[0]])
-				seenGroups[row[0]] = true
-				require.Equal(t, []string{row[0], strconv.FormatInt(want.calls, 10), strconv.FormatInt(want.prompt, 10), strconv.FormatInt(want.completion, 10), strconv.FormatInt(want.prompt+want.completion, 10), strconv.FormatInt(want.quota, 10), strconv.FormatFloat(float64(want.quota)/common.QuotaPerUnit, 'f', 6, 64)}, row)
-				summaryRows++
-				continue
-			}
+
 			n := detailRows
 			if len(row) != 8 || row[0] != fmt.Sprintf("load-%08d", n) {
 				require.FailNow(t, "missing, duplicated or malformed detail row", "row=%d data=%v", n, row)

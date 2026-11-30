@@ -28,6 +28,7 @@ import {
 } from '../employee-api'
 import {
   EXPORT_SOURCE_LABELS,
+  exportJobFormatLabel,
   type ExportJob,
   type ExportJobListFilters,
   type ExportJobPage,
@@ -222,7 +223,7 @@ export function EmployeeExportJobs() {
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <p className='text-muted-foreground text-xs'>
               {job.row_count.toLocaleString()} {t('rows')} ·{' '}
-              {job.format === 'xlsx' ? 'XLSX' : 'CSV.GZ'}
+              {exportJobFormatLabel(job)}
             </p>
             <div className='flex gap-2'>
               {job.can_download && job.status === 'ready' && (

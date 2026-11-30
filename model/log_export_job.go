@@ -50,7 +50,8 @@ type LogExportPart struct {
 	Index int `json:"index"`
 	// Kind "detail"（默认，向后兼容空值）或 "summary"。
 	// 「明细 + 汇总」模式下一次任务同时产出两种分片，下载时要能分得清哪个是哪个。
-	Kind string `json:"kind,omitempty"`
+	Kind   string `json:"kind,omitempty"`
+	Format string `json:"format,omitempty"`
 	// Path 服务端绝对路径。必须参与序列化——任务状态存在 Redis 里，重新载入后
 	// 还要靠它定位文件；下发前端前用 PublicView 抹掉。
 	Path      string `json:"path,omitempty"`
@@ -216,9 +217,23 @@ func saveLogExportJob(job *LogExportJob) error {
 	return nil
 }
 
+func (job *LogExportJob) outputFormat() string {
+	if job.EffectiveDataSource() == LogExportDataUsage && job.IsSummary() {
+		return LogExportFormatXlsx
+	}
+	return LogExportFormatCSVGz
+}
+
+func (part LogExportPart) EffectiveFormat(job *LogExportJob) string {
+	if part.Format != "" {
+		return part.Format
+	}
+	return job.Format
+}
+
 // CreateLogExportJob 落盘一个 pending 任务。
 func CreateLogExportJob(job *LogExportJob) error {
-	job.Format = LogExportFormatCSVGz
+	job.Format = job.outputFormat()
 	job.Status = LogExportStatusPending
 	job.NodeName = common.NodeName
 	now := time.Now()
@@ -488,8 +503,10 @@ func jobIDFromExportFileName(base string) string {
 	if rest == base {
 		return ""
 	}
-	if idx := strings.Index(rest, "-part-"); idx > 0 {
-		return rest[:idx]
+	for _, marker := range []string{"-part-", "-summary-"} {
+		if idx := strings.Index(rest, marker); idx > 0 {
+			return rest[:idx]
+		}
 	}
 	return ""
 }
@@ -686,7 +703,7 @@ func (j *LogExportJob) NeedsSummary() bool {
 
 // writeLogExport 执行一次完整导出：按时间窗口由早到晚扫描，逐批写入分片文件。
 func writeLogExport(ctx context.Context, job *LogExportJob) (retErr error) {
-	job.Format = LogExportFormatCSVGz
+	job.Format = job.outputFormat()
 	if err := job.validateRawLogExport(ctx); err != nil {
 		return err
 	}
@@ -845,7 +862,7 @@ func writeLogExport(ctx context.Context, job *LogExportJob) (retErr error) {
 		return err
 	}
 	if acc != nil {
-		return appendLogExportSummaryPart(job, acc, rctx.translate)
+		return appendLogExportSummaryPart(ctx, job, acc, rctx.translate)
 	}
 	return nil
 }

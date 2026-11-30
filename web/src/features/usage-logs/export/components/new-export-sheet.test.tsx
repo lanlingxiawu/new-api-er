@@ -92,7 +92,14 @@ vi.mock('../api', () => ({
     max_columns: mocks.maxColumns,
     max_range_sec: 2678400,
     quota_per_unit: 500000,
-    summary_dimensions: ['date'],
+    summary_dimensions: [
+      'date',
+      'username',
+      'group',
+      'model_name',
+      'token_name',
+      'channel',
+    ],
     anomaly_kinds: [],
   }),
 }))
@@ -322,7 +329,14 @@ it('exports stored raw fields and blocks summary or repricing without dropping t
   expect(mocks.create.mock.calls[0][0]).toMatchObject({
     mode: 'both',
     columns: ['quota', 'log_raw'],
-    summary_dims: ['date'],
+    summary_dims: [
+      'date',
+      'username',
+      'group',
+      'model_name',
+      'token_name',
+      'channel',
+    ],
   })
 })
 

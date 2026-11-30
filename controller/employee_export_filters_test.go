@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/csv"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"github.com/xuri/excelize/v2"
 	"gorm.io/gorm"
 )
 
@@ -306,6 +308,19 @@ func TestEmployeeExportLogTypeEstimateAndDownload(t *testing.T) {
 	}
 }
 
+func employeeSummaryDetails(t *testing.T, r io.Reader) [][]string {
+	t.Helper()
+	f, err := excelize.OpenReader(r)
+	require.NoError(t, err)
+	defer f.Close()
+	sheets := f.GetSheetList()
+	require.Len(t, sheets, 5)
+	rows, err := f.GetRows(sheets[len(sheets)-1])
+	require.NoError(t, err)
+	require.NotEmpty(t, rows)
+	return rows
+}
+
 func TestEmployeeExportConsumeDetailAndSummaryDownload(t *testing.T) {
 	employeeExportFilterTestDB(t)
 	exportManagementFixture(t)
@@ -345,11 +360,11 @@ func TestEmployeeExportConsumeDetailAndSummaryDownload(t *testing.T) {
 		summary [][]string
 	}{
 		{"all", model.LogTypeUnknown, []string{"consume-only", "consume-only", "error-only"}, [][]string{
-			{"2026-11-21", "consume-only", "customer-key", "default", "2", "300", "120", "420", "1500000", "3.000000"},
-			{"2026-11-21", "error-only", "customer-key", "default", "1", "0", "0", "0", "0", "0.000000"},
+			{"2026-11-21", "default", "consume-only", "customer-key", "2", "300", "120", "420", "1,500,000", "3.000000"},
+			{"2026-11-21", "default", "error-only", "customer-key", "1", "0", "0", "0", "0", "0.000000"},
 		}},
 		{"consume", model.LogTypeConsume, []string{"consume-only", "consume-only"}, [][]string{
-			{"2026-11-21", "consume-only", "customer-key", "default", "2", "300", "120", "420", "1500000", "3.000000"},
+			{"2026-11-21", "default", "consume-only", "customer-key", "2", "300", "120", "420", "1,500,000", "3.000000"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -404,16 +419,19 @@ func TestEmployeeExportConsumeDetailAndSummaryDownload(t *testing.T) {
 				part, err := file.Open()
 				require.NoError(t, err)
 				defer part.Close()
+				if index == 1 {
+					require.True(t, strings.HasSuffix(file.Name, ".xlsx"))
+					records := employeeSummaryDetails(t, part)
+					require.Equal(t, tc.summary, records[1:])
+					continue
+				}
 				compressed, err := gzip.NewReader(part)
 				require.NoError(t, err)
 				defer compressed.Close()
 				records, err := csv.NewReader(compressed).ReadAll()
 				require.NoError(t, err)
 				require.NotEmpty(t, records)
-				if index == 1 {
-					require.Equal(t, tc.summary, records[1:])
-					continue
-				}
+
 				require.Len(t, records, estimate.Rows+1)
 				var models []string
 				for _, row := range records[1:] {
@@ -602,7 +620,7 @@ func TestEmployeeExportConditionMatrix(t *testing.T) {
 					for _, name := range tc.want {
 						row := fixture[name]
 						wantIDs = append(wantIDs, row.RequestId)
-						key := [4]string{time.Unix(row.CreatedAt, 0).In(zone).Format("2006-01-02"), row.ModelName, row.TokenName, row.Group}
+						key := [4]string{time.Unix(row.CreatedAt, 0).In(zone).Format("2006-01-02"), row.Group, row.ModelName, row.TokenName}
 						metrics := groups[key]
 						metrics[0]++
 						metrics[1] += row.PromptTokens
@@ -670,13 +688,9 @@ func TestEmployeeExportConditionMatrix(t *testing.T) {
 						ctx.Params = gin.Params{{Key: "token", Value: token}}
 						DownloadLogExport(ctx)
 						require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-						compressed, err := gzip.NewReader(rec.Body)
-						require.NoError(t, err)
-						records, err := csv.NewReader(compressed).ReadAll()
-						require.NoError(t, err)
-						require.NoError(t, compressed.Close())
-						require.NotEmpty(t, records, "empty results still include the header")
 						if part.Kind == model.LogExportPartKindSummary {
+							require.Equal(t, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", rec.Header().Get("Content-Type"))
+							records := employeeSummaryDetails(t, rec.Body)
 							require.Len(t, records[1:], len(groups))
 							for _, record := range records[1:] {
 								require.Len(t, record, 10)
@@ -689,6 +703,12 @@ func TestEmployeeExportConditionMatrix(t *testing.T) {
 							require.Empty(t, groups)
 							continue
 						}
+						compressed, err := gzip.NewReader(rec.Body)
+						require.NoError(t, err)
+						records, err := csv.NewReader(compressed).ReadAll()
+						require.NoError(t, err)
+						require.NoError(t, compressed.Close())
+						require.NotEmpty(t, records, "empty results still include the header")
 						idColumn := 0
 						if mode == "builtin" {
 							idColumn = slices.Index(model.EmployeeBuiltinExportTemplates()[0].Columns, "request_id")
