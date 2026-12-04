@@ -185,13 +185,13 @@ function GroupSection(props: GroupSectionProps) {
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
-      <div className='rounded-lg border'>
-        <div className='flex items-center justify-between gap-2 p-3'>
+      <div>
+        <div className='flex items-center justify-between gap-2 py-2.5'>
           <CollapsibleTrigger
             render={
               <Button
                 variant='ghost'
-                className='h-auto min-w-0 justify-start whitespace-normal'
+                className='-ml-2 h-auto min-w-0 justify-start whitespace-normal'
               />
             }
             aria-label={t('Rules for {{group}}', { group: props.groupName })}
@@ -243,12 +243,12 @@ function GroupSection(props: GroupSectionProps) {
         <CollapsibleContent>
           <fieldset
             disabled={props.readOnly}
-            className='space-y-2 border-t p-3'
+            className='divide-border/40 divide-y pb-3 pl-6 sm:space-y-2 sm:divide-y-0'
           >
             {props.items.map((rule) => (
               <div
                 key={rule._id}
-                className='grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-lg border p-3 sm:grid-cols-[130px_minmax(0,1fr)_minmax(0,1fr)_auto] sm:border-0 sm:p-0'
+                className='grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 py-2.5 first:pt-1 last:pb-0 sm:grid-cols-[130px_minmax(0,1fr)_minmax(0,1fr)_auto] sm:py-0'
               >
                 <Select
                   value={rule.visible ? 'visible' : 'hidden'}
@@ -438,19 +438,21 @@ export function GroupSpecialUsableRulesEditor(
               title={t('No rules yet. Add a group below to get started.')}
             />
           ) : (
-            grouped.map((group) => (
-              <GroupSection
-                readOnly={props.readOnly}
-                key={group.name}
-                groupName={group.name}
-                items={group.items}
-                groupOptions={props.groupOptions}
-                onUpdate={updateRule}
-                onRemove={removeRule}
-                onAdd={addRuleToGroup}
-                onRemoveGroup={removeGroup}
-              />
-            ))
+            <div className='divide-border/60 border-border/60 divide-y border-t'>
+              {grouped.map((group) => (
+                <GroupSection
+                  readOnly={props.readOnly}
+                  key={group.name}
+                  groupName={group.name}
+                  items={group.items}
+                  groupOptions={props.groupOptions}
+                  onUpdate={updateRule}
+                  onRemove={removeRule}
+                  onAdd={addRuleToGroup}
+                  onRemoveGroup={removeGroup}
+                />
+              ))}
+            </div>
           )}
 
           <fieldset

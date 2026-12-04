@@ -114,14 +114,14 @@ export function SidebarModulesCard() {
       description: t('User personal functions'),
       modules: [
         {
-          key: 'personal',
-          title: t('Profile'),
-          description: t('Personal info settings'),
-        },
-        {
           key: 'topup',
           title: t('Wallet'),
           description: t('Balance and top-up management'),
+        },
+        {
+          key: 'personal',
+          title: t('Profile'),
+          description: t('Personal info settings'),
         },
         {
           key: 'security',
@@ -250,54 +250,56 @@ export function SidebarModulesCard() {
         </div>
       </CardHeader>
       <CardContent className='space-y-4 p-3 sm:space-y-5 sm:p-5'>
-        {visibleSectionDefs.map((section) => {
-          const sectionEnabled = config[section.key]?.enabled !== false
-          return (
-            <div
-              key={section.key}
-              className='bg-background/60 rounded-xl border p-3'
-            >
-              <div className='flex items-start justify-between gap-3'>
-                <div className='min-w-0'>
-                  <p className='text-sm font-medium'>{section.title}</p>
-                  <p className='text-muted-foreground text-xs'>
-                    {section.description}
-                  </p>
-                </div>
-                <Switch
-                  checked={sectionEnabled}
-                  onCheckedChange={(v) => toggleSection(section.key, v)}
-                />
-              </div>
-              <div className='mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-1'>
-                {section.modules.map((mod) => (
-                  <div
-                    key={mod.key}
-                    className={`flex min-h-16 items-center justify-between rounded-lg border p-3 ${
-                      sectionEnabled ? '' : 'opacity-50'
-                    }`}
-                  >
-                    <div className='mr-2 min-w-0'>
-                      <p className='truncate text-sm font-medium'>
-                        {mod.title}
-                      </p>
-                      <p className='text-muted-foreground truncate text-xs'>
-                        {mod.description}
-                      </p>
-                    </div>
-                    <Switch
-                      checked={config[section.key]?.[mod.key] !== false}
-                      onCheckedChange={(v) =>
-                        toggleModule(section.key, mod.key, v)
-                      }
-                      disabled={!sectionEnabled}
-                    />
+        <div className='divide-border/60 divide-y'>
+          {visibleSectionDefs.map((section) => {
+            const sectionEnabled = config[section.key]?.enabled !== false
+            return (
+              <div
+                key={section.key}
+                className='py-4 first:pt-0 last:pb-0'
+              >
+                <div className='flex items-start justify-between gap-3'>
+                  <div className='min-w-0'>
+                    <p className='text-sm font-medium'>{section.title}</p>
+                    <p className='text-muted-foreground text-xs'>
+                      {section.description}
+                    </p>
                   </div>
-                ))}
+                  <Switch
+                    checked={sectionEnabled}
+                    onCheckedChange={(v) => toggleSection(section.key, v)}
+                  />
+                </div>
+                <div className='border-border/60 divide-border/40 mt-3 ml-1 divide-y border-l pl-3'>
+                  {section.modules.map((mod) => (
+                    <div
+                      key={mod.key}
+                      className={`flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1 ${
+                        sectionEnabled ? '' : 'opacity-50'
+                      }`}
+                    >
+                      <div className='min-w-0'>
+                        <p className='truncate text-sm font-medium'>
+                          {mod.title}
+                        </p>
+                        <p className='text-muted-foreground truncate text-xs'>
+                          {mod.description}
+                        </p>
+                      </div>
+                      <Switch
+                        checked={config[section.key]?.[mod.key] !== false}
+                        onCheckedChange={(v) =>
+                          toggleModule(section.key, mod.key, v)
+                        }
+                        disabled={!sectionEnabled}
+                      />
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          )
-        })}
+            )
+          })}
+        </div>
 
         <div className='flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:justify-end'>
           <Button variant='outline' onClick={handleReset}>

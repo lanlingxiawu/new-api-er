@@ -20,7 +20,6 @@ import { ChevronDown } from 'lucide-react'
 import { useId } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -71,7 +70,7 @@ export function PermissionMatrix(props: PermissionMatrixProps) {
   const { t } = useTranslation()
   if (!('groups' in props)) {
     return (
-      <div className='divide-y rounded-md border'>
+      <div className='divide-border/50 border-border/60 divide-y border-y'>
         {props.resources.map((resource) => (
           <PermissionResourceRow
             key={resource.resource}
@@ -79,14 +78,14 @@ export function PermissionMatrix(props: PermissionMatrixProps) {
             value={props.value}
             onChange={props.onChange}
             disabled={props.disabled}
-            className='px-3'
+            className='px-0'
           />
         ))}
       </div>
     )
   }
   return (
-    <div className='divide-y rounded-md border'>
+    <div className='divide-border/60 border-border/60 divide-y border-y'>
       {props.groups.map((group) => {
         const label = t(group.labelKey)
         const cells = group.resources.flatMap((resource) =>
@@ -99,25 +98,32 @@ export function PermissionMatrix(props: PermissionMatrixProps) {
         return (
           <section key={group.key} aria-label={label}>
             <Collapsible defaultOpen>
-              <div className='flex items-center gap-2 px-3 py-2'>
+              <div className='flex items-center gap-2 py-2.5'>
                 <CollapsibleTrigger className='group/trigger flex flex-1 items-center gap-2 text-left text-sm font-medium'>
                   <ChevronDown
                     className='text-muted-foreground size-4 -rotate-90 transition-transform group-data-[panel-open]/trigger:rotate-0'
                     aria-hidden='true'
                   />
                   {label}
-                  <Badge variant='secondary' className='tabular-nums'>
+                  <span
+                    className={cn(
+                      'text-xs font-normal tabular-nums',
+                      selected > 0
+                        ? 'text-primary font-medium'
+                        : 'text-muted-foreground'
+                    )}
+                  >
                     {t('Selected {{selected}} / {{total}}', {
                       selected,
                       total: cells.length,
                     })}
-                  </Badge>
+                  </span>
                 </CollapsibleTrigger>
                 <Button
                   type='button'
                   variant='ghost'
                   size='sm'
-                  className='h-7 text-xs'
+                  className='h-7 px-2 text-xs'
                   disabled={props.disabled}
                   onClick={() => {
                     const next = { ...props.value }
@@ -135,7 +141,7 @@ export function PermissionMatrix(props: PermissionMatrixProps) {
                 </Button>
               </div>
               <CollapsibleContent>
-                <div className='divide-y border-t'>
+                <div className='divide-border/40 border-border/40 divide-y border-t'>
                   {group.resources.map((resource) => (
                     <PermissionResourceRow
                       key={resource.resource}
@@ -143,7 +149,7 @@ export function PermissionMatrix(props: PermissionMatrixProps) {
                       value={props.value}
                       onChange={props.onChange}
                       disabled={props.disabled}
-                      className='pr-3 pl-9'
+                      className='pl-6'
                     />
                   ))}
                 </div>

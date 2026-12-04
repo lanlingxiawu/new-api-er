@@ -53,7 +53,6 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Card,
-  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -679,7 +678,7 @@ function ResetCreditItem(props: { credit: CodexResetCredit; index: number }) {
     normalizeResetCreditStatus(props.credit.status) === 'available'
 
   return (
-    <div className='bg-background rounded-lg border p-3'>
+    <div className='py-3 first:pt-1 last:pb-1'>
       <div className='flex flex-wrap items-start justify-between gap-3'>
         <div className='min-w-0'>
           <div className='flex flex-wrap items-center gap-2'>
@@ -779,7 +778,7 @@ function ResetCreditsPanel(props: {
     )
   } else if (credits.length > 0) {
     creditsContent = (
-      <div className='flex flex-col gap-2'>
+      <div className='divide-border/50 border-border/50 divide-y border-t'>
         {credits.map((credit, index) => (
           <ResetCreditItem
             key={
@@ -798,7 +797,7 @@ function ResetCreditsPanel(props: {
     )
   } else {
     creditsContent = (
-      <Empty className='min-h-32 border'>
+      <Empty className='min-h-32'>
         <EmptyHeader>
           <EmptyTitle>{t('No reset credits')}</EmptyTitle>
           <EmptyDescription>
@@ -810,7 +809,7 @@ function ResetCreditsPanel(props: {
   }
 
   return (
-    <div className='flex flex-col gap-3 p-3'>
+    <div className='flex flex-col gap-3 pb-2'>
       <div className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
         <InfoField
           label={t('Available reset credits')}
@@ -848,7 +847,7 @@ function ResetCreditsPanel(props: {
         </Button>
       </div>
 
-      <div className='bg-muted/30 flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center sm:justify-between'>
+      <div className='bg-muted/35 flex flex-col gap-3 rounded-lg p-3 sm:flex-row sm:items-center sm:justify-between'>
         <div className='min-w-0'>
           <div className='text-sm font-semibold'>{t('Reset usage window')}</div>
           <div className='text-muted-foreground mt-1 text-xs leading-5'>
@@ -1108,27 +1107,25 @@ export function CodexUsageDialog({
           </div>
         )}
 
-        <Card size='sm' className='bg-muted/30 gap-0 py-0'>
-          <CardHeader className='p-4 pb-2'>
-            <CardTitle className='text-muted-foreground text-xs font-medium'>
+        <div className='bg-muted/35 rounded-lg p-3.5'>
+          <div className='flex items-center justify-between gap-2 pb-2.5'>
+            <div className='text-muted-foreground text-xs font-medium'>
               {t('Codex Account Status')}
-            </CardTitle>
+            </div>
             {onRefresh ? (
-              <CardAction>
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  onClick={onRefresh}
-                  disabled={Boolean(isRefreshing)}
-                >
-                  <RefreshCw data-icon='inline-start' />
-                  {t('Refresh')}
-                </Button>
-              </CardAction>
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={onRefresh}
+                disabled={Boolean(isRefreshing)}
+              >
+                <RefreshCw data-icon='inline-start' />
+                {t('Refresh')}
+              </Button>
             ) : null}
-          </CardHeader>
-          <CardContent className='p-4 pt-0'>
+          </div>
+          <div>
             <div className='flex flex-wrap items-center gap-2'>
               <StatusBadge
                 label={accountBadge.label}
@@ -1161,7 +1158,7 @@ export function CodexUsageDialog({
                 />
               ) : null}
             </div>
-            <div className='mt-4 grid grid-cols-1 gap-3 md:grid-cols-2'>
+            <div className='mt-3.5 grid grid-cols-1 gap-3 md:grid-cols-2'>
               <InfoField label={t('Email')} value={payload?.email} copyable />
               <InfoField
                 label={t('Channel')}
@@ -1175,19 +1172,19 @@ export function CodexUsageDialog({
                 className='md:col-span-2'
               />
             </div>
-          </CardContent>
-        </Card>
+          </div>
+        </div>
 
         <Collapsible
           open={showResetCredits}
           onOpenChange={handleResetCreditsOpenChange}
-          className='rounded-lg border'
+          className='border-border/60 border-t pt-1'
         >
           <CollapsibleTrigger
             render={
               <button
                 type='button'
-                className='hover:bg-muted/40 flex w-full items-start justify-between gap-3 p-3 text-left transition-colors'
+                className='hover:bg-muted/30 -mx-1.5 flex w-[calc(100%+0.75rem)] items-start justify-between gap-3 rounded-md px-1.5 py-2.5 text-left transition-colors'
                 aria-expanded={showResetCredits}
               />
             }
@@ -1213,7 +1210,7 @@ export function CodexUsageDialog({
               <ChevronDown className='text-muted-foreground mt-0.5 shrink-0' />
             )}
           </CollapsibleTrigger>
-          <CollapsibleContent className='border-t'>
+          <CollapsibleContent className='pt-2'>
             <ResetCreditsPanel
               payload={resetCreditsPayload}
               response={resetCreditsResponse}
@@ -1233,7 +1230,7 @@ export function CodexUsageDialog({
           </CollapsibleContent>
         </Collapsible>
 
-        <div className='flex flex-col gap-3'>
+        <div className='border-border/60 flex flex-col gap-3 border-t pt-4'>
           <SectionHeading
             title={t('Base Limits')}
             description={t('Base rate limit windows for this account.')}
@@ -1247,7 +1244,7 @@ export function CodexUsageDialog({
         </div>
 
         {additionalRateLimits.length > 0 ? (
-          <div className='flex flex-col gap-3'>
+          <div className='border-border/60 flex flex-col gap-3 border-t pt-4'>
             <SectionHeading
               title={t('Additional Limits')}
               description={t(
@@ -1277,13 +1274,13 @@ export function CodexUsageDialog({
         <Collapsible
           open={showRawJson}
           onOpenChange={setShowRawJson}
-          className='rounded-lg border'
+          className='border-border/60 border-t pt-1'
         >
           <CollapsibleTrigger
             render={
               <button
                 type='button'
-                className='hover:bg-muted/40 flex w-full items-center justify-between gap-2 p-3 transition-colors'
+                className='hover:bg-muted/30 -mx-1.5 flex w-[calc(100%+0.75rem)] items-center justify-between gap-2 rounded-md px-1.5 py-2.5 transition-colors'
                 aria-expanded={showRawJson}
               />
             }
@@ -1295,9 +1292,9 @@ export function CodexUsageDialog({
               <ChevronDown className='text-muted-foreground h-4 w-4' />
             )}
           </CollapsibleTrigger>
-          <CollapsibleContent>
+          <CollapsibleContent className='pt-2'>
             <>
-              <div className='flex justify-end border-t px-3 py-2'>
+              <div className='flex justify-end pb-2'>
                 <Button
                   type='button'
                   variant='outline'
@@ -1313,7 +1310,7 @@ export function CodexUsageDialog({
                   {t('Copy')}
                 </Button>
               </div>
-              <ScrollArea className='max-h-[50vh]'>
+              <ScrollArea className='max-h-[50vh] rounded-md'>
                 <pre className='bg-muted/30 m-0 p-3 text-xs break-words whitespace-pre-wrap'>
                   {rawJsonText || '-'}
                 </pre>

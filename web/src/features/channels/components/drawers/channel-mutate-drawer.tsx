@@ -453,9 +453,9 @@ function channelConfigurationBlockClassName(
   className?: string
 ) {
   return cn(
-    'border-border/60 rounded-lg border p-4 transition-colors',
-    status === 'configured' && 'border-primary/35 ring-primary/20 ring-1',
-    status === 'error' && 'border-destructive/50 ring-destructive/20 ring-1',
+    'border-border/60 border-b pb-5 transition-colors last:border-b-0 last:pb-0',
+    status === 'configured' && 'border-primary/35 border-l-2 pl-3',
+    status === 'error' && 'border-destructive/50 border-l-2 pl-3',
     className
   )
 }
@@ -3573,7 +3573,7 @@ export function ChannelMutateDrawer({
     <div className='scroll-mt-4'>
       <ChannelModelsSection>
         <div className='space-y-5'>
-          <div className='border-border/60 bg-muted/10 rounded-lg border p-4'>
+          <div>
             {currentType === CHANNEL_TYPE_NEW_API &&
               canBindTaskPlugin &&
               taskPluginOptionsQuery.isSuccess &&
@@ -3960,7 +3960,7 @@ export function ChannelMutateDrawer({
             </div>
           </div>
 
-          <div className='border-border/60 rounded-lg border p-4'>
+          <div className='border-border/50 border-t pt-4'>
             <FormField
               control={form.control}
               name='group'
@@ -4048,7 +4048,7 @@ export function ChannelMutateDrawer({
           </Alert>
         )}
 
-        <div className='border-border/60 bg-muted/10 rounded-lg border p-4'>
+        <div>
           <fieldset
             disabled={sensitiveLocked}
             className='space-y-4 disabled:opacity-60'

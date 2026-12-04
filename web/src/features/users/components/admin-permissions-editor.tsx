@@ -27,7 +27,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -106,7 +105,7 @@ function countEnabled(
   return { enabled, total }
 }
 
-function CountBadge({
+function CountText({
   enabled,
   total,
   className,
@@ -116,19 +115,16 @@ function CountBadge({
   className?: string
 }) {
   return (
-    <Badge
-      variant='secondary'
+    <span
       aria-hidden='true'
       className={cn(
-        'h-5 px-2 text-xs font-normal tabular-nums',
-        enabled > 0
-          ? 'bg-primary/10 text-primary border-primary/20 border'
-          : 'text-muted-foreground',
+        'text-xs font-normal tabular-nums',
+        enabled > 0 ? 'text-primary font-medium' : 'text-muted-foreground',
         className
       )}
     >
       {enabled} / {total}
-    </Badge>
+    </span>
   )
 }
 
@@ -149,7 +145,7 @@ function InlineActionCheckbox({
   return (
     <label
       htmlFor={id}
-      className='flex cursor-pointer items-center gap-2 text-xs font-medium select-none'
+      className='flex cursor-pointer items-center gap-1.5 text-xs font-medium select-none'
     >
       <Checkbox
         id={id}
@@ -410,19 +406,19 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
   const renderActions = (
     resource: PermissionResourceDef,
     actions: PermissionActionDef[] = resource.actions,
-    options?: { divided?: boolean }
+    layout: 'stack' | 'grid' | 'single' = 'stack'
   ) => (
     <div
       className={cn(
-        options?.divided
-          ? 'divide-border/50 divide-y'
-          : 'grid gap-4 sm:grid-cols-2'
+        layout === 'grid' && 'grid gap-x-6 gap-y-4 sm:grid-cols-2',
+        layout === 'stack' && 'divide-border/40 divide-y',
+        layout === 'single' && 'flex flex-col gap-3'
       )}
     >
       {actions.map((option) => (
         <div
           key={option.action}
-          className={cn(options?.divided && 'py-3 first:pt-3 last:pb-3')}
+          className={cn(layout === 'stack' && 'py-3 first:pt-2 last:pb-0')}
         >
           <PermissionOption
             control={
@@ -444,33 +440,28 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
     </div>
   )
 
-  const renderResourceCards = (resources: PermissionResourceDef[]) => (
-    <div className='flex flex-col gap-3'>
+  const renderResourceList = (resources: PermissionResourceDef[]) => (
+    <div className='flex flex-col gap-5'>
       {resources.map((resource) => {
         const { enabled, total } = countEnabled([resource], selected)
         const isAuditSecurity =
           resource.resource === ADMIN_PERMISSION_RESOURCES.AUDIT_SECURITY
         return (
-          <div
-            key={resource.resource}
-            className='border-border/60 overflow-hidden rounded-lg border'
-          >
-            <div className='bg-muted/40 flex items-center justify-between gap-2 px-3.5 py-2'>
-              <span className='text-foreground text-xs font-semibold'>
+          <div key={resource.resource} className='flex flex-col gap-1.5'>
+            <div className='border-border/50 flex items-center justify-between gap-2 border-b pb-1.5'>
+              <span className='text-muted-foreground text-xs font-semibold'>
                 {t(resource.label_key)}
               </span>
-              <CountBadge enabled={enabled} total={total} />
+              <CountText enabled={enabled} total={total} />
             </div>
             {isAuditSecurity && (
-              <p className='border-border/50 bg-muted/20 text-muted-foreground border-t px-3.5 py-2 text-xs leading-relaxed'>
+              <p className='text-muted-foreground pt-1 text-xs leading-relaxed'>
                 {t(
                   "Requires viewing other accounts' audit logs. Enabling any security alert permission enables audit read access automatically."
                 )}
               </p>
             )}
-            <div className='border-border/50 border-t px-3.5'>
-              {renderActions(resource, resource.actions, { divided: true })}
-            </div>
+            {renderActions(resource, resource.actions, 'stack')}
           </div>
         )
       })}
@@ -485,7 +476,7 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
     <Accordion
       multiple
       defaultValue={['token']}
-      className='border-border/70 bg-card divide-border/60 divide-y rounded-xl border px-4'
+      className='divide-border/60 divide-y'
     >
       {sections.map((section) => {
         const { enabled, total } = countEnabled(section.resources, selected)
@@ -494,17 +485,17 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
           <AccordionItem
             key={section.id}
             value={section.id}
-            className='border-b-0 data-open:[&>h3]:bg-card data-open:[&>h3]:sticky data-open:[&>h3]:-top-4 data-open:[&>h3]:z-10 sm:data-open:[&>h3]:-top-5'
+            className='border-b-0 data-open:[&>h3]:bg-background data-open:[&>h3]:sticky data-open:[&>h3]:-top-4 data-open:[&>h3]:z-10 sm:data-open:[&>h3]:-top-5'
           >
             <AccordionTrigger className='items-center gap-3 py-3.5 hover:no-underline'>
               <span className='flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-1'>
                 <span className='text-sm font-semibold'>{section.label}</span>
-                <CountBadge enabled={enabled} total={total} />
+                <CountText enabled={enabled} total={total} />
               </span>
             </AccordionTrigger>
-            <AccordionContent className='pb-4'>
+            <AccordionContent className='pt-1 pb-5'>
               {section.id === 'menu' && (
-                <div className='flex flex-col gap-3'>
+                <div className='flex flex-col gap-4'>
                   <p className='text-muted-foreground text-xs leading-relaxed'>
                     {t(
                       'Control which admin sidebar menus and extra page actions this administrator can access.'
@@ -519,16 +510,13 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                         ] === true
                     )
                     return (
-                      <div
-                        key={group.key}
-                        className='border-border/60 overflow-hidden rounded-lg border'
-                      >
-                        <div className='bg-muted/40 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2'>
+                      <div key={group.key} className='flex flex-col'>
+                        <div className='border-border/60 flex flex-wrap items-center justify-between gap-2 border-b pb-1.5'>
                           <div className='flex min-w-0 items-center gap-2'>
-                            <span className='text-foreground truncate text-xs font-semibold'>
+                            <span className='text-muted-foreground truncate text-xs font-semibold'>
                               {t(group.labelKey ?? group.key)}
                             </span>
-                            <CountBadge
+                            <CountText
                               enabled={groupCounts.enabled}
                               total={groupCounts.total}
                             />
@@ -560,7 +548,7 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                             </Button>
                           </div>
                         </div>
-                        <div className='divide-border/50 border-border/50 divide-y border-t'>
+                        <div className='divide-border/40 divide-y'>
                           {group.resources.map((resource) => {
                             const detailAction = resource.actions.find(
                               (action) =>
@@ -570,10 +558,10 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                             return (
                               <div
                                 key={resource.resource}
-                                className='hover:bg-muted/20 flex flex-col gap-2 px-3.5 py-2.5 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-4'
+                                className='hover:bg-muted/30 -mx-1.5 flex flex-col gap-1.5 rounded-md px-1.5 py-2 transition-colors sm:flex-row sm:items-center sm:justify-between sm:gap-4'
                               >
                                 <div className='min-w-0'>
-                                  <div className='text-foreground truncate text-sm font-medium'>
+                                  <div className='text-foreground truncate text-sm'>
                                     {t(resource.label_key)}
                                   </div>
                                   {detailAction && (
@@ -622,13 +610,13 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
               {section.id === 'token' &&
                 section.resources.map((resource) => (
                   <div key={resource.resource} className='flex flex-col gap-4'>
-                    <div className='border-border/60 bg-muted/35 rounded-lg border p-3.5'>
+                    <div className='bg-muted/40 rounded-lg px-3.5 py-3'>
                       {renderActions(
                         resource,
                         resource.actions.filter(
                           (action) => action.action === 'use'
                         ),
-                        { divided: false }
+                        'single'
                       )}
                     </div>
                     <p className='text-muted-foreground text-xs leading-relaxed'>
@@ -662,20 +650,18 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                         return (
                           <div
                             key={group.label}
-                            className='border-border/60 overflow-hidden rounded-lg border'
+                            className='flex flex-col gap-3'
                           >
-                            <div className='bg-muted/40 flex items-center justify-between gap-2 px-3.5 py-2'>
-                              <span className='text-foreground text-xs font-semibold'>
+                            <div className='border-border/50 flex items-center justify-between gap-2 border-b pb-1.5'>
+                              <span className='text-muted-foreground text-xs font-semibold'>
                                 {group.label}
                               </span>
-                              <CountBadge
+                              <CountText
                                 enabled={groupEnabled}
                                 total={group.actions.length}
                               />
                             </div>
-                            <div className='border-border/50 border-t p-3.5'>
-                              {renderActions(resource, group.actions)}
-                            </div>
+                            {renderActions(resource, group.actions, 'grid')}
                           </div>
                         )
                       })}
@@ -774,11 +760,11 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                   </div>
 
                   {filteredSettingsGroups.length === 0 ? (
-                    <div className='border-border/60 text-muted-foreground rounded-lg border border-dashed py-8 text-center text-xs'>
+                    <div className='text-muted-foreground py-8 text-center text-xs'>
                       {t('No matching settings sections')}
                     </div>
                   ) : (
-                    <div className='flex flex-col gap-2.5'>
+                    <div className='divide-border/50 border-border/50 divide-y border-t'>
                       {filteredSettingsGroups.map((group) => {
                         const groupCounts = countEnabled(
                           group.resources,
@@ -810,10 +796,9 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                                 [group.key]: nextOpen,
                               }))
                             }
-                            className='border-border/60 overflow-hidden rounded-lg border'
                           >
-                            <div className='bg-muted/40 flex flex-wrap items-center justify-between gap-2 px-3 py-2'>
-                              <CollapsibleTrigger className='group/trigger flex min-w-0 flex-1 items-center gap-2 text-left text-xs font-semibold'>
+                            <div className='flex flex-wrap items-center justify-between gap-2 py-2.5'>
+                              <CollapsibleTrigger className='group/trigger flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-medium'>
                                 <ChevronDown
                                   className='text-muted-foreground size-4 shrink-0 -rotate-90 transition-transform group-data-[panel-open]/trigger:rotate-0'
                                   aria-hidden='true'
@@ -821,7 +806,7 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                                 <span className='text-foreground truncate'>
                                   {t(group.labelKey ?? group.key)}
                                 </span>
-                                <CountBadge
+                                <CountText
                                   enabled={groupCounts.enabled}
                                   total={groupCounts.total}
                                 />
@@ -878,15 +863,15 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                                 </Button>
                               </div>
                             </div>
-                            <CollapsibleContent>
+                            <CollapsibleContent className='pb-3 pl-6'>
                               {isLegacy && (
-                                <p className='border-border/50 bg-amber-500/5 text-muted-foreground border-t px-3.5 py-2 text-xs leading-relaxed'>
+                                <p className='text-muted-foreground pb-2 text-xs leading-relaxed'>
                                   {t(
                                     'Retired scopes kept only because this administrator still holds them. Uncheck to revoke.'
                                   )}
                                 </p>
                               )}
-                              <div className='border-border/60 bg-muted/20 text-muted-foreground grid grid-cols-[minmax(0,1fr)_4.75rem_5.25rem] items-center gap-2 border-t px-3.5 py-1.5 text-xs font-medium'>
+                              <div className='border-border/50 text-muted-foreground grid grid-cols-[minmax(0,1fr)_4.5rem_5rem] items-center gap-2 border-b pb-1.5 text-xs font-medium'>
                                 <span>{t('Section')}</span>
                                 <span className='text-center'>
                                   {t('Visible')}
@@ -895,7 +880,7 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                                   {t('Allow editing')}
                                 </span>
                               </div>
-                              <div className='divide-border/40 border-border/50 divide-y border-t'>
+                              <div className='divide-border/30 divide-y'>
                                 {group.resources.map((resource) => {
                                   const viewAction = resource.actions.find(
                                     (action) =>
@@ -911,7 +896,7 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
                                   return (
                                     <div
                                       key={resource.resource}
-                                      className='hover:bg-muted/25 grid grid-cols-[minmax(0,1fr)_4.75rem_5.25rem] items-center gap-2 px-3.5 py-2 transition-colors'
+                                      className='hover:bg-muted/30 -mx-1.5 grid grid-cols-[minmax(0,1fr)_4.5rem_5rem] items-center gap-2 rounded-md px-1.5 py-2 transition-colors'
                                     >
                                       <span className='text-foreground truncate text-sm'>
                                         {resourceLabel}
@@ -970,7 +955,7 @@ export function AdminPermissionsEditor(props: AdminPermissionsEditorProps) {
               {section.id !== 'menu' &&
                 section.id !== 'token' &&
                 section.id !== 'settings' &&
-                renderResourceCards(section.resources)}
+                renderResourceList(section.resources)}
             </AccordionContent>
           </AccordionItem>
         )

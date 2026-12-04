@@ -29,7 +29,6 @@ import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   SettingsControlChildren,
-  SettingsControlGroup,
   SettingsSwitchField,
 } from '@/features/system-settings/components/settings-form-layout'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
@@ -300,9 +299,9 @@ export function NotificationTab({
       )}
 
       {/* Notifications to receive */}
-      <div className='space-y-2.5'>
+      <div className='space-y-2'>
         <h4 className='text-sm font-medium'>{t('Notifications to receive')}</h4>
-        <SettingsControlGroup>
+        <div className='divide-border/50 border-border/50 divide-y border-t'>
           <SettingsSwitchField
             controlId='accountSecurityNotify'
             label={t('Account security notifications')}
@@ -316,7 +315,7 @@ export function NotificationTab({
             }
           />
           {quotaRemindEnabled && (
-            <>
+            <div>
               <SettingsSwitchField
                 controlId='quotaWarningEnabled'
                 label={t('Low balance reminder')}
@@ -329,7 +328,7 @@ export function NotificationTab({
                 }
               />
               {quotaWarningEnabled && (
-                <SettingsControlChildren className='space-y-1.5 pb-1'>
+                <SettingsControlChildren className='mb-3 space-y-1.5'>
                   <Label htmlFor='threshold'>
                     {t('Reminder threshold')} ({getCurrencyLabel()})
                   </Label>
@@ -361,7 +360,7 @@ export function NotificationTab({
                   </p>
                 </SettingsControlChildren>
               )}
-            </>
+            </div>
           )}
           {isAdmin && (
             <>
@@ -389,13 +388,13 @@ export function NotificationTab({
               />
             </>
           )}
-        </SettingsControlGroup>
+        </div>
       </div>
       {/* Divider */}
       <div className='border-t' />
 
       {/* Preferences Section */}
-      <div className='space-y-3'>
+      <div className='space-y-2'>
         <div>
           <h4 className='text-sm font-medium'>{t('Preferences')}</h4>
           <p className='text-muted-foreground mt-1 text-xs'>
@@ -404,12 +403,12 @@ export function NotificationTab({
         </div>
 
         {/* Accept Unset Model Price */}
-        <div className='flex items-start justify-between gap-3 rounded-lg border p-3 sm:items-center sm:p-4'>
+        <div className='border-border/50 flex items-start justify-between gap-3 border-t pt-3 sm:items-center'>
           <div className='space-y-0.5'>
             <Label htmlFor='acceptUnsetPrice'>
               {t('Accept Unpriced Models')}
             </Label>
-            <p className='text-muted-foreground text-xs sm:text-sm'>
+            <p className='text-muted-foreground text-xs'>
               {t('Allow using models without price configuration')}
             </p>
           </div>

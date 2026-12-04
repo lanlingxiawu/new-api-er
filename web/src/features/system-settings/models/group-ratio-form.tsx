@@ -740,12 +740,12 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
               )}
             </p>
 
-            <div className='space-y-3'>
-              <div className='overflow-hidden rounded-lg border'>
-                <div className='bg-muted/40 border-b px-3 py-2 text-sm font-medium'>
+            <div className='divide-border/50 border-border/50 divide-y border-y'>
+              <div className='space-y-2 py-3'>
+                <div className='text-sm font-medium'>
                   {t('Call 1: the token group is premium')}
                 </div>
-                <div className='space-y-2 p-3'>
+                <div className='space-y-1.5'>
                   <GuideStepRow chip='1'>
                     {t(
                       'Billing group = premium (the token has a group, so use it)'
@@ -764,11 +764,11 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                 </div>
               </div>
 
-              <div className='overflow-hidden rounded-lg border'>
-                <div className='bg-muted/40 border-b px-3 py-2 text-sm font-medium'>
+              <div className='space-y-2 py-3'>
+                <div className='text-sm font-medium'>
                   {t('Call 2: the token group is default')}
                 </div>
-                <div className='space-y-2 p-3'>
+                <div className='space-y-1.5'>
                   <GuideStepRow chip='1'>
                     {t(
                       'Billing group = default (the token has a group, so use it)'
@@ -787,11 +787,11 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
                 </div>
               </div>
 
-              <div className='overflow-hidden rounded-lg border'>
-                <div className='bg-muted/40 border-b px-3 py-2 text-sm font-medium'>
+              <div className='space-y-2 py-3'>
+                <div className='text-sm font-medium'>
                   {t('Call 3: the token has no group')}
                 </div>
-                <div className='space-y-2 p-3'>
+                <div className='space-y-1.5'>
                   <GuideStepRow chip='1'>
                     {t(
                       'Billing group = vip (the token has no group, so use the user group)'
@@ -812,7 +812,7 @@ function GroupPricingGuide({ open, onOpenChange }: GroupPricingGuideProps) {
             </div>
           </section>
 
-          <Accordion className='rounded-lg border px-3'>
+          <Accordion className='border-border/60 border-t'>
             <AccordionItem value='groups'>
               <AccordionTrigger>{t('Pricing group example')}</AccordionTrigger>
               <AccordionContent className='space-y-3'>

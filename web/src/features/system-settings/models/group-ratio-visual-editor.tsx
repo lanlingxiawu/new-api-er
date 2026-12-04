@@ -959,11 +959,11 @@ function GroupOverrideRules({
             />
           )}
           {groupGroupRatioList.length > 0 && (
-            <div className='space-y-3'>
+            <div className='divide-border/60 border-border/60 divide-y border-t'>
               {groupGroupRatioList.map((userGroupData) => (
                 <Collapsible key={userGroupData.userGroup}>
-                  <div className='rounded-lg border'>
-                    <div className='flex items-center justify-between gap-2 p-3'>
+                  <div>
+                    <div className='flex items-center justify-between gap-2 py-2.5'>
                       <CollapsibleTrigger
                         render={
                           <Button
