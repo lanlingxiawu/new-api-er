@@ -59,14 +59,45 @@ func TestPriceMonitorNormalizationDifferenceCannotProveEquality(t *testing.T) {
 	require.False(t, priceMonitorPriceCellsEqual(left, right))
 }
 
+func TestPriceMonitorEquivalentExpressionMatchesExplicitTokenCell(t *testing.T) {
+	expr := singleTierCell(t, `p*2+c*4`)
+	require.True(t, priceMonitorPriceCellsEqual(expr, tokenCell(2, 4)))
+	require.False(t, priceMonitorPriceCellsEqual(expr, tokenCell(3, 4)))
+	require.False(t, priceMonitorPriceCellsEqual(singleTierCell(t, `p*2+c*4+cr*1`), tokenCell(2, 4)))
+
+	headers := []PriceMonitorSourceHeader{
+		{Key: "official", Type: priceSourceOfficial},
+		{Key: "ch", Type: priceSourceChannel},
+	}
+	visible, _ := priceMonitorMatrixItemDisplayKeys(PriceMonitorMatrixItem{
+		Model: "m",
+		Prices: map[string]PriceMonitorPriceCell{
+			"official": expr,
+			"ch":       tokenCell(2, 4),
+		},
+	}, headers, "channel_official")
+	require.False(t, visible)
+
+	visible, keys := priceMonitorMatrixItemDisplayKeys(PriceMonitorMatrixItem{
+		Model: "m",
+		Prices: map[string]PriceMonitorPriceCell{
+			"official": expr,
+			"ch":       tokenCell(3, 4),
+		},
+	}, headers, "channel_official")
+	require.True(t, visible)
+	require.Contains(t, keys, "ch")
+}
+
 func TestPriceMonitorFlattenedExpressionRetainsStandardSemantics(t *testing.T) {
 	source := singleTierCell(t, `p*2+cr*0`)
 	markPriceMonitorDifferences(tokenCellWithCache(2, 0, 0), &source)
 	require.Equal(t, priceMonitorModeToken, source.Mode)
-	parsed, err := priceMonitorStandardPrice(source)
-	require.NoError(t, err)
-	require.True(t, parsed.UsedVars["cr"])
-	require.True(t, priceMonitorQuotedVariable(source, "img_o"))
+	quote := priceMonitorNormalizeQuote(source, false)
+	require.Equal(t, priceMonitorQuoteToken, quote.Kind)
+	require.NotNil(t, quote.Standard)
+	require.True(t, quote.Standard.UsedVars["cr"])
+	require.True(t, quote.hasTokenVar("img_o"))
 }
 
 func TestPriceMonitorUnknownRemainsVisibleForReview(t *testing.T) {

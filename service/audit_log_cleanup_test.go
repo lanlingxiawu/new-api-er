@@ -187,6 +187,129 @@ func TestLogCleanupLegacyPayload(t *testing.T) {
 	require.NoError(t, model.LOG_DB.First(&model.AuditLog{}, audit.Id).Error)
 }
 
+func TestCleanupPreservesBalanceAndTopup(t *testing.T) {
+	auditCleanupWorkflowDB(t)
+	cutoff := int64(1_700_000_000)
+	require.Contains(t, model.BalanceAuditActions(), "user.quota_add")
+	require.Contains(t, model.BalanceAuditRoutes(), "/api/user/topup")
+	require.NotContains(t, model.BalanceAuditRoutes(), "/api/user/manage")
+
+	roles := []int{common.RoleCommonUser, common.RoleAdminUser, common.RoleRootUser}
+	var kept []string
+	for i, action := range model.BalanceAuditActions() {
+		row := model.AuditLog{
+			EventId: common.NewRequestId(), CreatedAt: cutoff - 10 - int64(i),
+			Action: action, ActorRole: roles[i%len(roles)], Success: i%2 == 0,
+		}
+		require.NoError(t, model.LOG_DB.Create(&row).Error)
+		kept = append(kept, row.EventId)
+		nested := model.AuditLog{
+			EventId: common.NewRequestId(), CreatedAt: cutoff - 100 - int64(i),
+			Other: model.AuditOther{Op: &model.AuditOperation{Action: action}},
+		}
+		require.NoError(t, model.LOG_DB.Create(&nested).Error)
+		kept = append(kept, nested.EventId)
+	}
+	for i, route := range model.BalanceAuditRoutes() {
+		row := model.AuditLog{
+			EventId: common.NewRequestId(), CreatedAt: cutoff - 200 - int64(i),
+			Route: route, ActorRole: common.RoleCommonUser,
+		}
+		require.NoError(t, model.LOG_DB.Create(&row).Error)
+		kept = append(kept, row.EventId)
+	}
+	deletable := []model.AuditLog{
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 1, Action: "login"},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 2, Action: "access_token.use", Route: "/api/user/self"},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 3, Action: "channel.update", Route: "/api/channel/"},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 4, Action: "user.manage", Route: "/api/user/manage"},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 5, Action: "generic", Route: "/api/user/manage"},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 6, Action: "option.payment_compliance", Route: "/api/option/payment_compliance"},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 7, Other: model.AuditOther{Op: &model.AuditOperation{Action: "user.manage"}}},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff - 8},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff},
+		{EventId: common.NewRequestId(), CreatedAt: cutoff + 1, Action: "user.quota_add"},
+	}
+	require.NoError(t, model.LOG_DB.Create(&deletable).Error)
+
+	ctx := t.Context()
+	total, err := model.CountOldAuditLog(ctx, model.LOG_DB, cutoff)
+	require.NoError(t, err)
+	require.EqualValues(t, len(deletable)-2, total)
+
+	var deleted int64
+	for {
+		n, err := model.DeleteOldAuditLogBatch(ctx, model.LOG_DB, cutoff, 2)
+		require.NoError(t, err)
+		deleted += n
+		if n == 0 {
+			break
+		}
+		require.LessOrEqual(t, n, int64(2))
+	}
+	require.EqualValues(t, len(deletable)-2, deleted)
+	n, err := model.DeleteOldAuditLogBatch(ctx, model.LOG_DB, cutoff, 10)
+	require.NoError(t, err)
+	require.Zero(t, n)
+
+	var remaining []string
+	require.NoError(t, model.LOG_DB.Model(&model.AuditLog{}).Pluck("event_id", &remaining).Error)
+	require.ElementsMatch(t, append(kept, deletable[len(deletable)-2].EventId, deletable[len(deletable)-1].EventId), remaining)
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = model.DeleteOldAuditLogBatch(cancelled, model.LOG_DB, cutoff, 10)
+	require.Error(t, err)
+
+	for _, logType := range []int{model.LogTypeUnknown, model.LogTypeConsume, model.LogTypeManage, model.LogTypeSystem, model.LogTypeError, model.LogTypeRefund, model.LogTypeTopup} {
+		require.NoError(t, model.LOG_DB.Create(&model.Log{CreatedAt: cutoff - 1, Type: logType, Content: "old"}).Error)
+	}
+	require.NoError(t, model.LOG_DB.Create(&model.Log{CreatedAt: cutoff + 1, Type: model.LogTypeConsume, Content: "new"}).Error)
+	usageTotal, err := model.CountOldLog(ctx, cutoff)
+	require.NoError(t, err)
+	require.EqualValues(t, 6, usageTotal)
+
+	task, err := StartLogCleanupTask(cutoff, LogCleanupScopeUsage)
+	require.NoError(t, err)
+	finished := executeLogCleanup(t, ctx, task)
+	require.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	var result LogCleanupResult
+	require.NoError(t, common.UnmarshalJsonStr(finished.Result, &result))
+	require.EqualValues(t, 6, result.DeletedCount)
+	var topups int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ? AND created_at < ?", model.LogTypeTopup, cutoff).Count(&topups).Error)
+	require.EqualValues(t, 1, topups)
+	var fresh int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("created_at > ?", cutoff).Count(&fresh).Error)
+	require.EqualValues(t, 1, fresh)
+
+	task, err = StartLogCleanupTask(cutoff, LogCleanupScopeUsage)
+	require.NoError(t, err)
+	finished = executeLogCleanup(t, ctx, task)
+	require.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	require.NoError(t, common.UnmarshalJsonStr(finished.Result, &result))
+	require.Zero(t, result.DeletedCount)
+
+	operation_setting.GetAuditLogSetting().RetentionDays = 30
+	old := common.GetTimestamp() - 40*24*60*60
+	require.NoError(t, model.LOG_DB.Create(&model.AuditLog{EventId: common.NewRequestId(), CreatedAt: old, Action: "login"}).Error)
+	balance := model.AuditLog{EventId: common.NewRequestId(), CreatedAt: old, Action: "employee.performance_revert"}
+	require.NoError(t, model.LOG_DB.Create(&balance).Error)
+	require.NoError(t, model.LOG_DB.Create(&model.Log{CreatedAt: old, Type: model.LogTypeConsume}).Error)
+	require.NoError(t, model.LOG_DB.Create(&model.Log{CreatedAt: old, Type: model.LogTypeTopup}).Error)
+	task, err = StartLogCleanupTask(common.GetTimestamp()-1, LogCleanupScopeUsage)
+	require.NoError(t, err)
+	finished = executeLogCleanup(t, ctx, task)
+	require.Equal(t, model.SystemTaskStatusSucceeded, finished.Status)
+	require.NoError(t, common.UnmarshalJsonStr(finished.Result, &result))
+	require.EqualValues(t, 2, result.DeletedCount)
+	require.EqualValues(t, 2, result.AuditDeletedCount)
+	require.NoError(t, model.LOG_DB.Where("event_id = ?", balance.EventId).First(&model.AuditLog{}).Error)
+	require.Error(t, model.LOG_DB.Where("action = ?", "login").Where("created_at = ?", old).First(&model.AuditLog{}).Error)
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeTopup).Count(&topups).Error)
+	require.EqualValues(t, 2, topups)
+}
+
 func TestAuditLogCleanupIndexPlan(t *testing.T) {
 	auditCleanupWorkflowDB(t)
 	cutoff := common.GetTimestamp() - 3600
@@ -198,17 +321,18 @@ func TestAuditLogCleanupIndexPlan(t *testing.T) {
 		rows[i].CreatedAt = cutoff - 1
 	}
 	require.NoError(t, model.LOG_DB.CreateInBatches(&rows, 200).Error)
-	query := "SELECT id FROM audit_logs WHERE created_at < ? ORDER BY created_at, event_id LIMIT 100"
+	clause, args := model.OldAuditLogCleanupQuery(model.LOG_DB.Dialector.Name(), cutoff)
+	query := "SELECT id FROM audit_logs WHERE " + clause + " ORDER BY created_at, event_id LIMIT 100"
 	var plan string
 	switch model.LOG_DB.Dialector.Name() {
 	case "postgres":
 		require.NoError(t, model.LOG_DB.Exec("ANALYZE audit_logs").Error)
-		require.NoError(t, model.LOG_DB.Raw("EXPLAIN (FORMAT JSON) "+query, cutoff).Scan(&plan).Error)
+		require.NoError(t, model.LOG_DB.Raw("EXPLAIN (FORMAT JSON) "+query, args...).Scan(&plan).Error)
 	case "mysql":
-		require.NoError(t, model.LOG_DB.Raw("EXPLAIN FORMAT=JSON "+query, cutoff).Scan(&plan).Error)
+		require.NoError(t, model.LOG_DB.Raw("EXPLAIN FORMAT=JSON "+query, args...).Scan(&plan).Error)
 	case "sqlite":
 		var details []struct{ Detail string }
-		require.NoError(t, model.LOG_DB.Raw("EXPLAIN QUERY PLAN "+query, cutoff).Scan(&details).Error)
+		require.NoError(t, model.LOG_DB.Raw("EXPLAIN QUERY PLAN "+query, args...).Scan(&details).Error)
 		for _, detail := range details {
 			plan += detail.Detail
 		}
@@ -255,6 +379,14 @@ func TestManualAuditCleanupClickHouse(t *testing.T) {
 	require.NoError(t, model.MigrateAuditLogs())
 	cutoff := common.GetTimestamp() - 3600
 	require.NoError(t, db.Exec("INSERT INTO audit_logs (event_id, created_at) VALUES ('old', ?), ('boundary', ?), ('new', ?)", cutoff-1, cutoff, cutoff+1).Error)
+	require.NoError(t, db.Exec(
+		"INSERT INTO audit_logs (event_id, created_at, action, other) VALUES (?, ?, '', ?)",
+		"nested", cutoff-1, `{"op":{"action":"subscription.user_quota_reset"}}`,
+	).Error)
+	require.NoError(t, db.Exec(
+		"INSERT INTO audit_logs (event_id, created_at, action, route) VALUES ('route', ?, '', ?)",
+		cutoff-1, "/api/user/pay",
+	).Error)
 	task, err := StartLogCleanupTask(cutoff, LogCleanupScopeAudit)
 	require.NoError(t, err)
 	finished := executeLogCleanup(t, t.Context(), task)
@@ -264,5 +396,5 @@ func TestManualAuditCleanupClickHouse(t *testing.T) {
 	require.EqualValues(t, 1, result.DeletedCount)
 	var remaining []string
 	require.NoError(t, db.Model(&model.AuditLog{}).Order("created_at").Pluck("event_id", &remaining).Error)
-	require.Equal(t, []string{"boundary", "new"}, remaining)
+	require.ElementsMatch(t, []string{"nested", "route", "boundary", "new"}, remaining)
 }

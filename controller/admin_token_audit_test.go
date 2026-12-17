@@ -83,7 +83,7 @@ func TestAdminTokenChannelAuditUsesCommittedChanges(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := mkUser(t, func(u *model.User) { u.Role = common.RoleAdminUser })
-			require.NoError(t, model.DB.AutoMigrate(&model.ChannelCreator{}, &model.Ability{}, &model.ChannelCostConfig{}))
+			require.NoError(t, model.DB.AutoMigrate(&model.ChannelCreator{}, &model.Ability{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{}))
 			channels := []model.Channel{{Name: "first", Key: "fixture-secret", Models: "fixture", Group: "default", Status: tc.initialStatus}, {Name: "second", Key: "fixture-secret", Models: "fixture", Group: "default", Status: tc.initialStatus}}
 			require.NoError(t, model.BatchInsertChannels(channels, u.Id))
 			ids := []int{channels[0].Id, channels[1].Id}

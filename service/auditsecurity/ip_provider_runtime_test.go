@@ -94,6 +94,10 @@ func TestIPProviderConfigurationReportedWithoutStoppingOtherRules(t *testing.T) 
 	require.NoError(t, err)
 	entry := model.AuditLog{EventId: "provider-config-session-reuse", CreatedAt: now, UserId: 3, ActorRole: 1, Category: model.AuditCategorySecurity, Action: "auth.session_refresh_reuse"}
 	require.NoError(t, db.Create(&entry).Error)
+	second := entry
+	second.Id = 0
+	second.EventId = "provider-config-session-reuse-second"
+	require.NoError(t, db.Create(&second).Error)
 	cfg := operation_setting.DefaultAuditSecuritySetting()
 	cfg.IPIntelligenceEnabled = true
 	provider := operation_setting.IPIntelligenceProvider{ID: "legacy", Name: "Legacy", Type: operation_setting.IPProviderProxycheck, Endpoint: "https://unused.invalid", Enabled: true, Priority: 1, Capabilities: []string{"geo"}}

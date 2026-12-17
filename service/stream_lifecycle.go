@@ -24,6 +24,8 @@ import (
 // BeginStreamAttempt 为每次渠道尝试安装独立会话；非流式直接返回，不更改原请求响应或计费。
 // 参数 c 为请求上下文，info 为重试复用的中转信息；入口模式首次冻结，证据每次重建。
 func BeginStreamAttempt(c *gin.Context, info *relaycommon.RelayInfo) {
+	info.FinishReply = nil
+	info.OnReplyDelivered = nil
 	channelSetting, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
 	info.FreezeStreamValidation(channelSetting)
 	if !info.UseStreamErrors() {
@@ -134,6 +136,9 @@ func FinalizeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto
 	if info.StreamFinalUsage != nil {
 		return info.StreamFinalUsage
 	}
+	if info.FinishReply != nil {
+		info.FinishReply()
+	}
 	// 渠道解析器可能按上游 Content-Type 临时切换 IsStream；终止后的费用和日志仍标记入口流式请求。
 	info.IsStream = true
 	info.StreamSession.Termination.ObserveContext()
@@ -231,8 +236,8 @@ func FinalizeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto
 		}
 		info.StreamStatus.MarkFailed("", "", 0)
 	}
-	// Realtime 正常 response.done 仅结束一轮，连接保留给下一轮；异常才关闭。
-	if info.RelayFormat != types.RelayFormatOpenAIRealtime || outcome.Failed {
+	// Realtime 正常 response.done 仅结束一轮，连接保留给下一轮；插件拦停也只结束本轮，不关闭整条连接。
+	if info.RelayFormat != types.RelayFormatOpenAIRealtime || (outcome.Failed && reason != relaycommon.StreamEndReasonReplyStopped) {
 		info.StreamSession.CloseUpstream()
 	}
 	if outcome.Failed && !outcome.ClientGone && !snapshot.ErrorDelivered && (c.Request.Context().Err() == nil || IsRelayRequestTimeout(c)) {

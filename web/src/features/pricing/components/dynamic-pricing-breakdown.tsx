@@ -101,6 +101,11 @@ type DynamicPricingBreakdownProps = {
    * expanded matrix display row when the engine label no longer matches
    * any synthesized combination label.
    */
+  /**
+   * Currency formatting mode. Defaults to 'system' (uses global system display
+   * currency). Pass 'usd' in USD-native contexts like Price Monitor.
+   */
+  currencyMode?: 'system' | 'usd'
   usageFacts?: Record<string, string | number>
 }
 
@@ -207,14 +212,24 @@ function formatBreakdownPrice(
   rate: number,
   t: (key: string) => string,
   taskPriceOptions: DynamicPricingBreakdownProps['taskPriceOptions'],
-  language: string
+  language: string,
+  currencyMode: 'system' | 'usd' = 'system'
 ): string {
-  const amount =
+  let amount: string
+  if (currencyMode === 'usd') {
+    amount = `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 6 })}`
+  } else if (
     field.labelKind === 'schema' ||
     field.unit === 'request' ||
     field.unit === 'image'
-      ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
-      : `${symbol}${(value * rate).toFixed(4)}`
+  ) {
+    amount = formatTaskUsageUnitPrice(value, {
+      tokenUnit: 'M',
+      ...taskPriceOptions,
+    })
+  } else {
+    amount = `${symbol}${(value * rate).toFixed(4)}`
+  }
   if (field.unit === 'second') return `${amount}/${t('s')}`
   if (field.unit === 'count') {
     return `${amount}/${taskUsageUnitLabel(field, language, t('unit'))}`
@@ -296,6 +311,7 @@ export function DynamicPricingBreakdown({
   compact = false,
   usageSchema,
   taskPriceOptions,
+  currencyMode = 'system',
   usageFacts,
 }: DynamicPricingBreakdownProps) {
   const { t, i18n } = useTranslation()
@@ -303,6 +319,9 @@ export function DynamicPricingBreakdown({
   const currency = useSystemConfigStore((s) => s.config.currency)
 
   const { symbol, rate } = useMemo(() => {
+    if (currencyMode === 'usd') {
+      return { symbol: '$', rate: 1 }
+    }
     if (currency.quotaDisplayType === 'CNY') {
       return { symbol: '¥', rate: currency.usdExchangeRate || 7 }
     }
@@ -313,7 +332,7 @@ export function DynamicPricingBreakdown({
       }
     }
     return { symbol: '$', rate: 1 }
-  }, [currency])
+  }, [currency, currencyMode])
 
   const { tiers, ruleGroups } = useMemo(() => {
     const split = splitBillingExprAndRequestRules(expr)
@@ -581,7 +600,8 @@ export function DynamicPricingBreakdown({
                                   rate,
                                   t,
                                   taskPriceOptions,
-                                  i18n.language
+                                  i18n.language,
+                                  currencyMode
                                 )
                               : '-'}
                           </div>
@@ -700,7 +720,8 @@ export function DynamicPricingBreakdown({
                         rate,
                         t,
                         taskPriceOptions,
-                        i18n.language
+                        i18n.language,
+                        currencyMode
                       )}
                     </span>
                   ) : (

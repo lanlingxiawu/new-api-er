@@ -88,6 +88,9 @@ var veridropChannelPermissionRoutes = []permissionRoute{
 }
 
 var channelSessionPermissionRoutes = []permissionRoute{
+	{method: http.MethodPut, path: "/:id/cost_monitor", permission: authz.ChannelSensitiveWrite, handler: controller.UpdateChannelCostMonitor},
+	{method: http.MethodPost, path: "/:id/cost_monitor/confirm", permission: authz.ChannelSensitiveWrite, handler: controller.ConfirmChannelCostMonitor},
+	{method: http.MethodPost, path: "/:id/cost_monitor/unlock", permission: authz.ChannelSensitiveWrite, handler: controller.UnlockChannelCostMonitor},
 	{method: http.MethodPost, path: "/:id/plugin_login", permission: authz.ChannelSensitiveWrite, handler: controller.StartPluginLogin},
 	{method: http.MethodPost, path: "/:id/plugin_login/continue", permission: authz.ChannelSensitiveWrite, handler: controller.ContinuePluginLogin},
 	{method: http.MethodPost, path: "/plugin_login/callback", permission: authz.ChannelSensitiveWrite, handler: controller.CompletePluginLoginCallback},
@@ -104,6 +107,7 @@ var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/models_enabled", permission: authz.ChannelRead, handler: controller.EnabledListModels},
 	{method: http.MethodGet, path: "/ops", permission: authz.ChannelRead, handler: controller.GetChannelOps},
 	{method: http.MethodGet, path: "/:id", permission: authz.ChannelRead, handler: controller.GetChannel},
+	{method: http.MethodGet, path: "/:id/cost_monitor", permission: authz.ChannelRead, handler: controller.GetChannelCostMonitor},
 	{method: http.MethodGet, path: "/test", permission: authz.ChannelOperate, handler: controller.TestAllChannels},
 	{method: http.MethodGet, path: "/test/:id", permission: authz.ChannelOperate, handler: controller.TestChannel},
 	{method: http.MethodGet, path: "/update_balance", permission: authz.ChannelOperate, handler: controller.UpdateAllChannelsBalance},

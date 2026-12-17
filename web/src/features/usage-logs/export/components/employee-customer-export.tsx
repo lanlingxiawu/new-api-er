@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Combobox } from '@/components/ui/combobox'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   Sheet,
@@ -36,6 +37,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { CompactDateTimeRangePicker } from '@/features/usage-logs/components/compact-date-time-range-picker'
 import { LogTypeSelect } from '@/features/usage-logs/components/log-type-select'
 import { LOG_TYPE_ALL_VALUE } from '@/features/usage-logs/constants'
@@ -48,6 +50,7 @@ import {
   employeeTemplateName,
   exportRequest,
   type EmployeeExportCapabilities,
+  type EmployeeExportDataSource,
 } from '../employee-api'
 import { usageExportFormatLabel } from '../types'
 import { EmployeeExportJobs } from './employee-export-jobs'
@@ -63,6 +66,9 @@ const FIELD_LABELS: Record<string, string> = {
   model_name: 'Model',
   token_name: 'Token',
   group: 'Group',
+  use_group: 'Group',
+  channel_id: 'Channel ID',
+  channel_name: 'Channel',
 }
 const MODE_LABELS = {
   detail: 'One row per log',
@@ -84,19 +90,24 @@ export function EmployeeCustomerExport(props: {
   const userId = useAuthStore((state) => state.auth.user?.id)
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState('new')
+  const [dataSource, setDataSource] =
+    useState<EmployeeExportDataSource>('usage')
   const capabilities = useQuery({
-    queryKey: ['employee-export-capabilities', userId],
+    queryKey:
+      dataSource === 'usage'
+        ? ['employee-export-capabilities', userId]
+        : ['employee-export-capabilities', userId, dataSource],
     queryFn: () =>
       exportRequest<EmployeeExportCapabilities>(
         'get',
-        `${BASE}/capabilities`,
+        `${BASE}/capabilities${dataSource === 'quota' ? '?data_source=quota' : ''}`,
         undefined,
         { quiet: true }
       ),
     enabled: Boolean(userId),
     refetchOnWindowFocus: true,
   })
-  if (capabilities.isError) {
+  if (capabilities.isError && !open) {
     return (
       <Button variant='outline' onClick={() => void capabilities.refetch()}>
         <RefreshCw />
@@ -104,7 +115,7 @@ export function EmployeeCustomerExport(props: {
       </Button>
     )
   }
-  if (!capabilities.data?.enabled) return null
+  if (!capabilities.data?.enabled && !open) return null
   return (
     <>
       <Button
@@ -136,8 +147,28 @@ export function EmployeeCustomerExport(props: {
               <TabsTrigger value='history'>{t('Export history')}</TabsTrigger>
             </TabsList>
             <TabsContent value='new' className='min-h-0 flex-1 overflow-hidden'>
-              {open && (
+              {open && !capabilities.data && (
+                <div className='px-5 py-3 sm:px-6'>
+                  {capabilities.isError ? (
+                    <Button
+                      variant='outline'
+                      onClick={() => void capabilities.refetch()}
+                    >
+                      <RefreshCw />
+                      {t('Retry export access')}
+                    </Button>
+                  ) : (
+                    <p className='text-muted-foreground text-sm'>
+                      {t('Loading...')}
+                    </p>
+                  )}
+                </div>
+              )}
+              {open && capabilities.data && (
                 <EmployeeExportForm
+                  key={dataSource}
+                  dataSource={dataSource}
+                  onDataSourceChange={setDataSource}
                   capabilities={capabilities.data}
                   prefill={props.prefill}
                   onClose={() => setOpen(false)}
@@ -160,6 +191,8 @@ export function EmployeeCustomerExport(props: {
 
 function EmployeeExportForm(props: {
   capabilities: EmployeeExportCapabilities
+  dataSource: EmployeeExportDataSource
+  onDataSourceChange: (dataSource: EmployeeExportDataSource) => void
   prefill?: EmployeeExportPrefill
   onClose: () => void
   onCreated: () => void
@@ -167,6 +200,7 @@ function EmployeeExportForm(props: {
   const { t } = useTranslation()
   const templateInputId = useId()
   const typeInputId = useId()
+  const channelInputId = useId()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const client = useQueryClient()
   const [templateId, setTemplateId] = useState(
@@ -203,9 +237,15 @@ function EmployeeExportForm(props: {
   const end = Math.floor((range.end?.getTime() ?? 0) / 1000)
   const validRange =
     start > 0 && end >= start && end - start <= props.capabilities.max_range_sec
-  const payload = {
+  const channelID = filters.channel_id?.trim() ?? ''
+  const validChannelID =
+    props.dataSource !== 'quota' ||
+    !template?.allowed_filters.includes('channel_id') ||
+    channelID === '' ||
+    (/^\d+$/.test(channelID) && Number.isSafeInteger(Number(channelID)))
+  const commonPayload = {
+    data_source: props.dataSource,
     template_id: templateId,
-    type: Number(logType),
     // Used only by templates without a pinned timezone (the builtin ones).
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     customer_ids: all ? [] : customers,
@@ -214,13 +254,28 @@ function EmployeeExportForm(props: {
     end_timestamp: end,
     filters: {
       ...Object.fromEntries(
-        Object.entries(filters).filter(([key]) =>
-          template?.allowed_filters.includes(key)
-        )
+        Object.entries(filters)
+          .filter(
+            ([key, value]) =>
+              template?.allowed_filters.includes(key) &&
+              (props.dataSource !== 'quota' ||
+                key !== 'channel_id' ||
+                value.trim() !== '')
+          )
+          .map(([key, value]) => [
+            key,
+            props.dataSource === 'quota' && key === 'channel_id'
+              ? Number(value)
+              : value,
+          ])
       ),
       ...activeTroubleshooting,
     },
   }
+  const payload =
+    props.dataSource === 'quota'
+      ? commonPayload
+      : { ...commonPayload, type: Number(logType) }
   const serialized = JSON.stringify(payload)
   const estimatePayload = useDebounce(serialized, 400)
   const validNumbers = [
@@ -245,6 +300,7 @@ function EmployeeExportForm(props: {
   const ready = Boolean(
     template &&
     validRange &&
+    validChannelID &&
     validNumbers &&
     validBounds &&
     (all || customers.length)
@@ -259,7 +315,8 @@ function EmployeeExportForm(props: {
         { quiet: true }
       ),
     // Never enable a request with the previous, potentially empty selection.
-    enabled: ready && estimatePayload === serialized,
+    enabled:
+      props.dataSource === 'usage' && ready && estimatePayload === serialized,
     refetchOnWindowFocus: false,
     staleTime: 30_000,
     retry: false,
@@ -291,6 +348,28 @@ function EmployeeExportForm(props: {
         <fieldset disabled={create.isPending} className='space-y-5'>
           <FieldGroup className='gap-5'>
             <Field>
+              <FieldLabel>{t('Data source')}</FieldLabel>
+              <ToggleGroup
+                value={[props.dataSource]}
+                variant='outline'
+                size='sm'
+                aria-label={t('Data source')}
+                onValueChange={(value) => {
+                  const next = value.find((item) => item !== props.dataSource)
+                  if (next === 'usage' || next === 'quota') {
+                    props.onDataSourceChange(next)
+                  }
+                }}
+              >
+                <ToggleGroupItem value='usage'>
+                  {t('Usage Logs')}
+                </ToggleGroupItem>
+                <ToggleGroupItem value='quota'>
+                  {t('Quota Data')}
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </Field>
+            <Field>
               <FieldLabel htmlFor={templateInputId}>{t('Template')}</FieldLabel>
               <Combobox
                 id={templateInputId}
@@ -310,15 +389,25 @@ function EmployeeExportForm(props: {
                 {t('Export templates are managed by your administrator.')}
               </p>
             </Field>
-            <Field>
-              <FieldLabel htmlFor={typeInputId}>{t('Type')}</FieldLabel>
-              <LogTypeSelect
-                id={typeInputId}
-                value={logType}
-                onValueChange={setLogType}
-                disabled={create.isPending}
-              />
-            </Field>
+            {props.dataSource === 'quota' &&
+              props.capabilities.templates.length === 0 && (
+                <p className='text-muted-foreground text-sm' role='status'>
+                  {t(
+                    'No quota export template has been configured. Contact your administrator.'
+                  )}
+                </p>
+              )}
+            {props.dataSource === 'usage' && (
+              <Field>
+                <FieldLabel htmlFor={typeInputId}>{t('Type')}</FieldLabel>
+                <LogTypeSelect
+                  id={typeInputId}
+                  value={logType}
+                  onValueChange={setLogType}
+                  disabled={create.isPending}
+                />
+              </Field>
+            )}
             <Field>
               <FieldLabel>{t('Date Range')}</FieldLabel>
               <CompactDateTimeRangePicker
@@ -417,31 +506,76 @@ function EmployeeExportForm(props: {
               <div className='grid gap-4 sm:grid-cols-3'>
                 {template.allowed_filters
                   .filter((field) =>
-                    ['model_name', 'token_name', 'group'].includes(field)
+                    (props.dataSource === 'quota'
+                      ? ['model_name', 'use_group', 'channel_id']
+                      : ['model_name', 'token_name', 'group']
+                    ).includes(field)
                   )
                   .map((field) => (
                     <Field key={field} className='min-w-0'>
-                      <FieldLabel>{t(FIELD_LABELS[field] ?? field)}</FieldLabel>
-                      <ExportFilterSelect
-                        base={BASE}
-                        field={field}
-                        label={t(FIELD_LABELS[field] ?? field)}
-                        value={filters[field] ?? ''}
-                        start={start}
-                        end={end}
-                        customerIds={all ? undefined : customers}
-                        templateId={template.key}
-                        logType={Number(logType)}
-                        disabled={create.isPending || !validRange}
-                        onChange={(value) =>
-                          setFilters({ ...filters, [field]: value })
+                      <FieldLabel
+                        htmlFor={
+                          props.dataSource === 'quota' && field === 'channel_id'
+                            ? channelInputId
+                            : undefined
                         }
-                      />
+                      >
+                        {t(FIELD_LABELS[field] ?? field)}
+                      </FieldLabel>
+                      {props.dataSource === 'quota' &&
+                      field === 'channel_id' ? (
+                        <>
+                          <Input
+                            id={channelInputId}
+                            value={filters[field] ?? ''}
+                            inputMode='numeric'
+                            maxLength={16}
+                            autoComplete='off'
+                            aria-invalid={!validChannelID || undefined}
+                            disabled={create.isPending || !validRange}
+                            onChange={(event) =>
+                              setFilters({
+                                ...filters,
+                                [field]: event.target.value,
+                              })
+                            }
+                          />
+                          {!validChannelID && (
+                            <p
+                              className='text-destructive text-sm'
+                              role='alert'
+                            >
+                              {t('Invalid parameters')}
+                            </p>
+                          )}
+                        </>
+                      ) : (
+                        <ExportFilterSelect
+                          base={BASE}
+                          field={field}
+                          label={t(FIELD_LABELS[field] ?? field)}
+                          value={filters[field] ?? ''}
+                          start={start}
+                          end={end}
+                          customerIds={all ? undefined : customers}
+                          templateId={template.key}
+                          dataSource={props.dataSource}
+                          logType={
+                            props.dataSource === 'usage'
+                              ? Number(logType)
+                              : undefined
+                          }
+                          disabled={create.isPending || !validRange}
+                          onChange={(value) =>
+                            setFilters({ ...filters, [field]: value })
+                          }
+                        />
+                      )}
                     </Field>
                   ))}
               </div>
             )}
-            {template && (
+            {template && props.dataSource === 'usage' && (
               <EmployeeTroubleshootingFilters
                 allowed={template.allowed_filters}
                 value={activeTroubleshooting}
@@ -467,11 +601,15 @@ function EmployeeExportForm(props: {
                     {usageExportFormatLabel(template.mode)}
                   </Badge>
                   <Badge variant='secondary'>
-                    {t(MODE_LABELS[template.mode])}
+                    {template.data_source === 'quota' &&
+                    template.mode === 'detail'
+                      ? t('One row per hourly aggregate')
+                      : t(MODE_LABELS[template.mode])}
                   </Badge>
                 </div>
               </div>
-              {template.mode !== 'summary' && (
+              {(template.mode !== 'summary' ||
+                template.data_source === 'quota') && (
                 <details>
                   <summary className='cursor-pointer text-sm'>
                     {t('Export columns')} · {template.columns.length}
@@ -517,7 +655,8 @@ function EmployeeExportForm(props: {
       <SheetFooter className='shrink-0 border-t px-5 sm:px-6'>
         <div className='flex w-full flex-wrap items-center justify-between gap-3'>
           <div className='text-muted-foreground text-xs' aria-live='polite'>
-            {ready &&
+            {props.dataSource === 'usage' &&
+              ready &&
               estimatePayload === serialized &&
               estimate.data?.available &&
               t(

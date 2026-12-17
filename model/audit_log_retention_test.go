@@ -189,3 +189,53 @@ func TestAuditRetentionMigrationClickHouse(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditLogCleanup_PreservesBalanceRows(t *testing.T) {
+	requireLogDB(t)
+	cutoff := auditRetentionEpoch + 20_000
+	ctx := context.Background()
+	before, err := CountOldAuditLog(ctx, LOG_DB, cutoff)
+	require.NoError(t, err)
+
+	uid := nextTestID()
+	auditCleanupUser(t, uid)
+	kept := mkAuditRow(t, uid, auditRetentionEpoch+10)
+	kept.Action = "user.quota_subtract"
+	kept.Success = false
+	kept.ActorRole = common.RoleCommonUser
+	require.NoError(t, LOG_DB.Save(kept).Error)
+	nested := mkAuditRow(t, uid, auditRetentionEpoch+11)
+	nested.Action = ""
+	nested.Other = AuditOther{Op: &AuditOperation{Action: "subscription.user_quota_reset"}}
+	require.NoError(t, LOG_DB.Save(nested).Error)
+	routed := mkAuditRow(t, uid, auditRetentionEpoch+12)
+	routed.Action = ""
+	routed.Route = "/api/user/topup"
+	require.NoError(t, LOG_DB.Save(routed).Error)
+	dropped := mkAuditRow(t, uid, auditRetentionEpoch+13)
+	dropped.Action = "user.manage"
+	dropped.Route = "/api/user/manage"
+	require.NoError(t, LOG_DB.Save(dropped).Error)
+
+	total, err := CountOldAuditLog(ctx, LOG_DB, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, before+1, total)
+
+	if before != 0 {
+		t.Log("shared log database already has old deletable audit rows; deletion is covered by the isolated cleanup test")
+		return
+	}
+	deleted, err := DeleteOldAuditLogBatch(ctx, LOG_DB, cutoff, 10)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, deleted)
+	deleted, err = DeleteOldAuditLogBatch(ctx, LOG_DB, cutoff, 10)
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+
+	var remaining []string
+	require.NoError(t, LOG_DB.Model(&AuditLog{}).Where("user_id = ?", uid).Order("created_at").Pluck("action", &remaining).Error)
+	assert.Equal(t, []string{"user.quota_subtract", "", ""}, remaining)
+	var routes []string
+	require.NoError(t, LOG_DB.Model(&AuditLog{}).Where("user_id = ?", uid).Order("created_at").Pluck("route", &routes).Error)
+	assert.Equal(t, "/api/user/topup", routes[2])
+}

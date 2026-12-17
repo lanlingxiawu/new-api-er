@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
@@ -28,11 +29,18 @@ type priceMonitorScenario struct {
 }
 
 type priceMonitorScenarioSide struct {
-	SourceKey    string   `json:"source_key"`
-	Status       string   `json:"status"`
-	AmountUSD    *float64 `json:"amount_usd,omitempty"`
-	MatchedRules string   `json:"matched_rules,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
+	SourceKey            string   `json:"source_key"`
+	Status               string   `json:"status"`
+	AmountUSD            *float64 `json:"amount_usd,omitempty"`
+	EffectiveAmountUSD   *float64 `json:"effective_amount_usd,omitempty"`
+	DraftEffectiveUSD    *float64 `json:"draft_effective_usd,omitempty"`
+	PlatformEffectiveUSD *float64 `json:"platform_effective_usd,omitempty"`
+	SellFactor           *float64 `json:"sell_factor,omitempty"`
+	UpstreamFactor       *float64 `json:"upstream_factor,omitempty"`
+	UpstreamFactorKnown  *bool    `json:"upstream_factor_known,omitempty"`
+	Loss                 bool     `json:"loss,omitempty"`
+	MatchedRules         string   `json:"matched_rules,omitempty"`
+	Reason               string   `json:"reason,omitempty"`
 }
 
 type priceMonitorScenarioResult struct {
@@ -71,11 +79,22 @@ func priceMonitorEvaluateCell(key string, cell PriceMonitorPriceCell, scenario p
 }
 
 func priceMonitorEvaluateCompiledCell(key string, cell PriceMonitorPriceCell, scenario priceMonitorScenario, programs map[string]*billingexpr.PreviewProgram) priceMonitorScenarioSide {
-	cell.Mode = cell.actualBillingMode()
 	side := priceMonitorScenarioSide{SourceKey: key, Status: "unknown", Reason: "price_monitor.preview_unsupported"}
 	if scenario.UsageSemantics == "plugin" || scenario.PluginKey != "" || cell.UnavailableReason != "" {
 		return side
 	}
+	// Static per-request pricing (both legacy ModelPrice and tier("request", fixed(X)))
+	// does not depend on token counts or provider usage semantics.
+	if cell.Mode == priceMonitorModeRequest && !cell.Dynamic && cell.Price != nil {
+		value := *cell.Price
+		if value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0) {
+			side.Status = "evaluated"
+			side.AmountUSD = &value
+			side.Reason = ""
+		}
+		return side
+	}
+	cell.Mode = cell.actualBillingMode()
 	if cell.Mode == priceMonitorModeRequest && cell.Price != nil {
 		value := *cell.Price
 		if value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0) {
@@ -87,27 +106,11 @@ func priceMonitorEvaluateCompiledCell(key string, cell PriceMonitorPriceCell, sc
 	}
 	expression := cell.Expr
 	if cell.Mode == priceMonitorModeToken {
-		// Legacy multimodal semantics are provider-specific. Do not use a synthetic
-		// expression to assert equality for cache/audio/image usage.
-		u := scenario.Usage
-		if u.PromptTokensDetails.CachedTokens != 0 || u.PromptTokensDetails.CacheCreationTokensTotal() != 0 || u.PromptTokensDetails.ImageTokens != 0 || u.PromptTokensDetails.AudioTokens != 0 || u.CompletionTokenDetails.ImageTokens != 0 || u.CompletionTokenDetails.AudioTokens != 0 || u.ClaudeCacheCreation5mTokens != 0 || u.ClaudeCacheCreation1hTokens != 0 {
-			return side
+		if value, ok := evaluateLegacyTokenCell(cell, scenario); ok {
+			side.Status = "evaluated"
+			side.AmountUSD = &value
+			side.Reason = ""
 		}
-		if cell.Input == nil || cell.Output == nil {
-			return side
-		}
-		for _, value := range []float64{*cell.Input, *cell.Output} {
-			if value < 0 || math.IsNaN(value) || math.IsInf(value, 0) {
-				return side
-			}
-		}
-		value := (*cell.Input*float64(u.PromptTokens) + *cell.Output*float64(u.CompletionTokens)) / 1e6
-		if math.IsNaN(value) || math.IsInf(value, 0) {
-			return side
-		}
-		side.Status = "evaluated"
-		side.AmountUSD = &value
-		side.Reason = ""
 		return side
 	}
 	if cell.Mode != priceMonitorModeExpression || expression == "" {
@@ -202,10 +205,22 @@ func EvaluatePriceMonitorPrice(c *gin.Context) {
 			break
 		}
 	}
+	sourceTypes := make(map[string]string, len(snapshot.SourceHeaders))
+	for _, header := range snapshot.SourceHeaders {
+		sourceTypes[header.Key] = header.Type
+	}
+	contexts, err := priceMonitorDraftContexts(snapshot)
+	if err != nil {
+		logger.LogError(c, "price monitor scenario context failed: "+err.Error())
+		common.ApiErrorI18n(c, i18n.MsgRetryLater)
+		return
+	}
 	programs := make(map[string]*billingexpr.PreviewProgram)
 	results := make([]priceMonitorScenarioResult, 0, len(request.Scenarios))
 	for _, scenario := range request.Scenarios {
-		result := priceMonitorScenarioResult{ScenarioID: scenario.ID, Sides: []priceMonitorScenarioSide{priceMonitorEvaluateCompiledCell("platform", platform, scenario, programs), priceMonitorEvaluateCompiledCell("draft", draft, scenario, programs)}}
+		platformSide := priceMonitorEvaluateCompiledCell("platform", platform, scenario, programs)
+		draftSide := priceMonitorEvaluateCompiledCell("draft", draft, scenario, programs)
+		result := priceMonitorScenarioResult{ScenarioID: scenario.ID, Sides: []priceMonitorScenarioSide{platformSide, draftSide}}
 		for _, key := range request.SourceKeys {
 			if key == priceMonitorPlatformKey || key == "draft" {
 				continue
@@ -215,13 +230,35 @@ func EvaluatePriceMonitorPrice(c *gin.Context) {
 				result.Sides = append(result.Sides, priceMonitorScenarioSide{SourceKey: key, Status: "unknown", Reason: "price_monitor.preview_source_unavailable"})
 				continue
 			}
-			// Remote expressions do not declare the normalization engine version.
-			// Keep such quotes unknown instead of assuming local Claude semantics.
-			if source.actualBillingMode() == priceMonitorModeExpression && scenario.UsageSemantics == "claude" {
+			// Remote token expressions do not declare the normalization engine version.
+			// Static per-request fixed() has no tokens, so it remains evaluable.
+			if source.actualBillingMode() == priceMonitorModeExpression && !(source.Mode == priceMonitorModeRequest && !source.Dynamic) && scenario.UsageSemantics == "claude" {
 				result.Sides = append(result.Sides, priceMonitorScenarioSide{SourceKey: key, Status: "unknown", Reason: "price_monitor.preview_semantics_unknown"})
 				continue
 			}
-			result.Sides = append(result.Sides, priceMonitorEvaluateCompiledCell(key, source, scenario, programs))
+			evaluated := priceMonitorEvaluateCompiledCell(key, source, scenario, programs)
+			if sourceTypes[key] == priceSourceChannel && evaluated.Status == "evaluated" && evaluated.AmountUSD != nil {
+				if ctx, hasCtx := contexts[key]; hasCtx && ctx.SellFactor > 0 {
+					upstreamFactor := ctx.upstreamCostFactor()
+					known := ctx.UpstreamRatio != nil
+					effectiveCost := *evaluated.AmountUSD * upstreamFactor
+					evaluated.SellFactor = floatPointer(ctx.SellFactor)
+					evaluated.UpstreamFactor = floatPointer(upstreamFactor)
+					evaluated.UpstreamFactorKnown = &known
+					evaluated.EffectiveAmountUSD = floatPointer(effectiveCost)
+					if platformSide.Status == "evaluated" && platformSide.AmountUSD != nil {
+						evaluated.PlatformEffectiveUSD = floatPointer(*platformSide.AmountUSD * ctx.SellFactor)
+					}
+					if draftSide.Status == "evaluated" && draftSide.AmountUSD != nil {
+						draftSell := *draftSide.AmountUSD * ctx.SellFactor
+						evaluated.DraftEffectiveUSD = floatPointer(draftSell)
+						if effectiveCost > draftSell && !nearlyEqual(effectiveCost, draftSell) {
+							evaluated.Loss = true
+						}
+					}
+				}
+			}
+			result.Sides = append(result.Sides, evaluated)
 		}
 		for index := range result.Sides {
 			if result.Sides[index].Reason != "" {
@@ -231,4 +268,90 @@ func EvaluatePriceMonitorPrice(c *gin.Context) {
 		results = append(results, result)
 	}
 	common.ApiSuccess(c, gin.H{"results": results, "coverage": "scenarios_only", "checked_at": snapshot.CheckedAt})
+}
+
+func evaluateLegacyTokenCell(cell PriceMonitorPriceCell, scenario priceMonitorScenario) (float64, bool) {
+	if cell.Input == nil || cell.Output == nil {
+		return 0, false
+	}
+	validRate := func(v float64) bool {
+		return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
+	}
+	if !validRate(*cell.Input) || !validRate(*cell.Output) {
+		return 0, false
+	}
+	lanes := make(map[string]float64, len(cell.Lanes))
+	for _, lane := range cell.Lanes {
+		if lane.Price != nil && validRate(*lane.Price) {
+			lanes[lane.Key] = *lane.Price
+		}
+	}
+	u := scenario.Usage
+	cached := u.PromptTokensDetails.CachedTokens
+	cache5m := u.ClaudeCacheCreation5mTokens
+	cache1h := u.ClaudeCacheCreation1hTokens
+	if scenario.UsageSemantics != "claude" {
+		cache5m = u.PromptTokensDetails.CacheCreationTokensTotal()
+		cache1h = 0
+	} else {
+		// Claude can report only the aggregate cache-write total. Settlement bills
+		// the unsplit remainder as a 5-minute write.
+		cache5m, cache1h = relayconvert.NormalizeCacheCreationSplit(
+			u.PromptTokensDetails.CacheCreationTokensTotal(),
+			u.ClaudeCacheCreation5mTokens,
+			u.ClaudeCacheCreation1hTokens,
+		)
+	}
+	imgIn := u.PromptTokensDetails.ImageTokens
+	audioIn := u.PromptTokensDetails.AudioTokens
+	imgOut := u.CompletionTokenDetails.ImageTokens
+	audioOut := u.CompletionTokenDetails.AudioTokens
+
+	requireLane := func(tokens int, key string) (float64, bool) {
+		if tokens == 0 {
+			return 0, true
+		}
+		price, ok := lanes[key]
+		if !ok {
+			return 0, false
+		}
+		return price * float64(tokens), true
+	}
+
+	var total float64
+	for _, item := range []struct {
+		tokens int
+		key    string
+	}{
+		{cached, priceMonitorLaneCacheRead},
+		{cache5m, priceMonitorLaneCacheWrite},
+		{cache1h, priceMonitorLaneCacheWrite1h},
+		{imgIn, priceMonitorLaneImageInput},
+		{audioIn, priceMonitorLaneAudioInput},
+		{imgOut, priceMonitorLaneImageOutput},
+		{audioOut, priceMonitorLaneAudioOutput},
+	} {
+		part, ok := requireLane(item.tokens, item.key)
+		if !ok {
+			return 0, false
+		}
+		total += part
+	}
+
+	basePrompt := u.PromptTokens
+	if scenario.UsageSemantics == "openai" {
+		basePrompt -= cached + cache5m + imgIn + audioIn
+	} else {
+		basePrompt -= imgIn + audioIn
+	}
+	baseCompletion := u.CompletionTokens - imgOut - audioOut
+	if basePrompt < 0 || baseCompletion < 0 {
+		return 0, false
+	}
+	total += *cell.Input*float64(basePrompt) + *cell.Output*float64(baseCompletion)
+	usd := total / 1e6
+	if math.IsNaN(usd) || math.IsInf(usd, 0) || usd < 0 {
+		return 0, false
+	}
+	return usd, true
 }

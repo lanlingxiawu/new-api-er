@@ -773,6 +773,29 @@ it('allows exact request lookup in access-token history and trims copied identif
   )
 })
 
+it('applies list filters when Enter is pressed in a list field', async () => {
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: { success: true, data: { items: [], total: 0 } },
+  })
+  renderViewer()
+  await userEvent.click(screen.getByRole('button', { name: 'Expand' }))
+  const ip = screen.getByRole('textbox', { name: 'IP' })
+  fireEvent.change(ip, { target: { value: '  192.0.2.8  ' } })
+  ip.focus()
+  await userEvent.keyboard('{Enter}')
+  await waitFor(() =>
+    expect(get).toHaveBeenLastCalledWith(
+      '/api/audit/self',
+      expect.objectContaining({
+        params: expect.objectContaining({
+          ip: '192.0.2.8',
+          p: 1,
+        }),
+      })
+    )
+  )
+})
+
 it('keeps displayed filters aligned with the applied query after filtering by a row IP', async () => {
   const get = vi.spyOn(api, 'get').mockResolvedValue({
     data: {
@@ -931,6 +954,282 @@ it('exports applied token filters and opens isolated audit tasks without usage r
   expect(remove).not.toHaveBeenCalled()
 })
 
+it('edits export filters without changing the applied audit list query', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 1,
+    username: 'root',
+    role: 100,
+  })
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    let data: unknown = { items: [], total: 0 }
+    if (url === '/api/audit/export/jobs') {
+      data = { jobs: [], enabled: true, max_range_sec: 90 * 86400 }
+    } else if (url === '/api/audit/routes') {
+      data = { items: [], next_cursor: undefined }
+    }
+    return { data: { success: true, data } }
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { job_id: 'filtered-export' } },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogViewer
+        scope='all'
+        initialFilters={{
+          success: 'true',
+          category: 'login',
+          ip: '192.0.2.1',
+          actor_type: 'root',
+          auth_method: 'session',
+          route: '/api/user/:id',
+          token_ref: 'a'.repeat(64),
+          username: 'root',
+          request_id: 'initial-request',
+        }}
+      />
+    </QueryClientProvider>
+  )
+  await waitFor(() =>
+    expect(get.mock.calls.some(([url]) => url === '/api/audit')).toBe(true)
+  )
+  const listRequestCount = get.mock.calls.filter(
+    ([url]) => url === '/api/audit'
+  ).length
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Export audit logs',
+  })
+  const fields = within(dialog)
+  expect(fields.getByRole('combobox', { name: 'Result' })).toHaveValue(
+    'Success'
+  )
+  await userEvent.click(fields.getByRole('combobox', { name: 'Result' }))
+  await userEvent.click(screen.getByRole('option', { name: 'Failed' }))
+  await userEvent.click(fields.getByRole('combobox', { name: 'Category' }))
+  await userEvent.click(screen.getByRole('option', { name: 'Operation audit' }))
+  await userEvent.click(
+    fields.getByRole('combobox', { name: 'Actor identity' })
+  )
+  await userEvent.click(screen.getByRole('option', { name: 'Administrator' }))
+  await userEvent.click(
+    fields.getByRole('combobox', { name: 'Operation source' })
+  )
+  await userEvent.click(screen.getByRole('option', { name: 'Access Token' }))
+  await userEvent.click(fields.getByRole('combobox', { name: 'Route' }))
+  await userEvent.click(
+    screen.getByRole('option', { name: 'Route not recorded' })
+  )
+  fireEvent.change(fields.getByRole('textbox', { name: 'IP' }), {
+    target: { value: '  192.0.2.8  ' },
+  })
+  fireEvent.change(fields.getByRole('textbox', { name: 'Username' }), {
+    target: { value: '  alice  ' },
+  })
+  fireEvent.change(fields.getByRole('textbox', { name: 'Request ID' }), {
+    target: { value: '  export-request  ' },
+  })
+  fireEvent.change(fields.getByRole('textbox', { name: 'Token identifier' }), {
+    target: { value: `  ${'b'.repeat(64)}  ` },
+  })
+  fields.getByRole('textbox', { name: 'IP' }).focus()
+  await userEvent.keyboard('{Enter}')
+  expect(get.mock.calls.filter(([url]) => url === '/api/audit')).toHaveLength(
+    listRequestCount
+  )
+  const submit = fields.getByRole('button', { name: 'Start export' })
+  await waitFor(() => expect(submit).toBeEnabled())
+  await userEvent.click(submit)
+  await waitFor(() => expect(post).toHaveBeenCalledOnce())
+  const payload = post.mock.calls[0][1] as {
+    filters: Record<string, unknown>
+  }
+  expect(payload.filters).toMatchObject({
+    success: false,
+    category: 'operation',
+    ip: '192.0.2.8',
+    actor_type: 'admin',
+    auth_method: 'access_token',
+    route_missing: true,
+    token_ref: 'b'.repeat(64),
+    username: 'alice',
+    request_id: 'export-request',
+  })
+  expect(payload.filters.route).toBeUndefined()
+  expect(payload.filters).not.toHaveProperty('p')
+  expect(payload.filters).not.toHaveProperty('page_size')
+  client.clear()
+})
+
+it.each([
+  { label: 'Historical tokens', field: 'exclude_token_ref' },
+  { label: 'All tokens', field: undefined },
+])('exports the selected $label scope', async ({ label, field }) => {
+  useAuthStore.getState().auth.setUser({ id: 19, username: 'user', role: 1 })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/audit/self/export/jobs'
+          ? { jobs: [], enabled: true, max_range_sec: 62 * 86400 }
+          : { items: [], total: 0 },
+    },
+  }))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { job_id: 'token-scope-export' } },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogViewer
+        scope='self'
+        accessOnly
+        currentTokenRef={'a'.repeat(64)}
+        defaultTokenScope='current'
+      />
+    </QueryClientProvider>
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Export audit logs',
+  })
+  await userEvent.click(
+    within(dialog).getByRole('combobox', { name: 'Token scope' })
+  )
+  await userEvent.click(screen.getByRole('option', { name: label }))
+  const submit = within(dialog).getByRole('button', { name: 'Start export' })
+  await waitFor(() => expect(submit).toBeEnabled())
+  await userEvent.click(submit)
+  await waitFor(() => expect(post).toHaveBeenCalledOnce())
+  const payload = post.mock.calls[0][1] as {
+    filters: Record<string, unknown>
+  }
+  expect(payload.filters.category).toBe('access_token')
+  expect(payload.filters.token_ref).toBeUndefined()
+  expect(payload.filters.exclude_token_ref).toBe(
+    field ? 'a'.repeat(64) : undefined
+  )
+  client.clear()
+})
+
+it('keeps an unavailable current-token selection explicit before exporting', async () => {
+  useAuthStore.getState().auth.setUser({ id: 19, username: 'user', role: 1 })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/audit/self/export/jobs'
+          ? { jobs: [], enabled: true, max_range_sec: 62 * 86400 }
+          : { items: [], total: 0 },
+    },
+  }))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { job_id: 'all-token-export' } },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogViewer
+        scope='self'
+        accessOnly
+        currentTokenRef={undefined}
+        defaultTokenScope='current'
+      />
+    </QueryClientProvider>
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Export audit logs',
+  })
+  await userEvent.click(within(dialog).getByRole('tab', { name: 'New Export' }))
+  const tokenScope = within(dialog).getByRole('combobox', {
+    name: 'Token scope',
+  })
+  expect(tokenScope).toHaveValue('Current token')
+  const submit = within(dialog).getByRole('button', { name: 'Start export' })
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole('combobox', { name: 'Result' })
+    ).toBeEnabled()
+  )
+  expect(submit).toBeDisabled()
+  expect(post).not.toHaveBeenCalled()
+  await userEvent.click(tokenScope)
+  await userEvent.click(screen.getByRole('option', { name: 'All tokens' }))
+  await waitFor(() => expect(submit).toBeEnabled())
+  await userEvent.click(submit)
+  await waitFor(() => expect(post).toHaveBeenCalledOnce())
+  const payload = post.mock.calls[0][1] as {
+    filters: Record<string, unknown>
+  }
+  expect(payload.filters.category).toBe('access_token')
+  expect(payload.filters.token_ref).toBeUndefined()
+  expect(payload.filters.exclude_token_ref).toBeUndefined()
+  client.clear()
+})
+
+it('allows an authorized administrator to change the export risk filter', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 19,
+    username: 'admin',
+    role: 10,
+    permissions: {
+      admin_permissions: {
+        audit: { read: true, export: true },
+        audit_security: { read: true, export: true },
+      },
+    },
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/audit/export/jobs'
+          ? {
+              jobs: [],
+              enabled: true,
+              max_range_sec: 90 * 86400,
+              risk_export_enabled: true,
+            }
+          : { items: [], total: 0 },
+    },
+  }))
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { job_id: 'risk-export' } },
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogViewer scope='all' initialFilters={{ ip_risk: 'high' }} />
+    </QueryClientProvider>
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Export audit logs',
+  })
+  const risk = within(dialog).getByRole('combobox', { name: 'IP risk' })
+  await waitFor(() => expect(risk).toBeEnabled())
+  await userEvent.click(risk)
+  await userEvent.click(screen.getByRole('option', { name: 'Needs attention' }))
+  const submit = within(dialog).getByRole('button', { name: 'Start export' })
+  await waitFor(() => expect(submit).toBeEnabled())
+  await userEvent.click(submit)
+  await waitFor(() => expect(post).toHaveBeenCalledOnce())
+  expect(post.mock.calls[0][1]).toMatchObject({
+    filters: { ip_risk: 'attention' },
+  })
+  client.clear()
+})
+
 it.each([true, false])(
   'keeps the risk filter when export is denied and security read is %s',
   async (read) => {
@@ -977,6 +1276,12 @@ it.each([true, false])(
         'Risk export requires security export permission.'
       )
     ).toBeVisible()
+    expect(
+      within(dialog).getByRole('combobox', { name: 'IP risk' })
+    ).toHaveValue('High risk')
+    expect(
+      within(dialog).getByRole('combobox', { name: 'IP risk' })
+    ).toBeDisabled()
     expect(
       within(dialog).getByRole('button', { name: 'Start export' })
     ).toBeDisabled()
@@ -1691,6 +1996,16 @@ it('mobile access history keeps pagination visible and puts result filters in a 
     ).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Filter' }))
     const drawer = await screen.findByRole('dialog', { name: 'Filter' })
+    const ip = within(drawer).getByRole('textbox', { name: 'IP' })
+    fireEvent.change(ip, { target: { value: '192.0.2.9' } })
+    ip.focus()
+    await user.keyboard('{Enter}')
+    await waitFor(() =>
+      expect(get).toHaveBeenLastCalledWith('/api/audit/self', {
+        signal: expect.any(AbortSignal),
+        params: expect.objectContaining({ ip: '192.0.2.9', p: 1 }),
+      })
+    )
     await user.click(within(drawer).getByRole('combobox', { name: 'Result' }))
     await user.click(await screen.findByRole('option', { name: 'Failed' }))
     expect(get.mock.lastCall?.[1]?.params).not.toHaveProperty('success')

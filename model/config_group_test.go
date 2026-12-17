@@ -234,27 +234,30 @@ func TestSavePriceMonitorConfigGroupPersistsAndPublishes(t *testing.T) {
 	original := *price_monitor_setting.GetPriceMonitorSetting()
 	t.Cleanup(func() {
 		require.NoError(t, config.GlobalConfig.UpdateFromMap("price_monitor_setting", map[string]string{
-			"enabled":            strconv.FormatBool(original.Enabled),
-			"interval_minutes":   strconv.Itoa(original.IntervalMinutes),
-			"timeout_seconds":    strconv.Itoa(original.TimeoutSeconds),
-			"include_official":   strconv.FormatBool(original.IncludeOfficial),
-			"include_models_dev": strconv.FormatBool(original.IncludeModelsDev),
-			"model_whitelist":    original.ModelWhitelist,
+			"enabled":                      strconv.FormatBool(original.Enabled),
+			"channel_cost_monitor_enabled": strconv.FormatBool(original.ChannelCostMonitorEnabled),
+			"interval_minutes":             strconv.Itoa(original.IntervalMinutes),
+			"timeout_seconds":              strconv.Itoa(original.TimeoutSeconds),
+			"include_official":             strconv.FormatBool(original.IncludeOfficial),
+			"include_models_dev":           strconv.FormatBool(original.IncludeModelsDev),
+			"model_whitelist":              original.ModelWhitelist,
 		}))
 	})
 
 	applied, err := SaveConfigGroup("price_monitor_setting", map[string]string{
-		"enabled":            "true",
-		"interval_minutes":   "5",
-		"timeout_seconds":    "120",
-		"include_official":   "true",
-		"include_models_dev": "true",
-		"model_whitelist":    "free-model",
+		"enabled":                      "true",
+		"channel_cost_monitor_enabled": "false",
+		"interval_minutes":             "5",
+		"timeout_seconds":              "120",
+		"include_official":             "true",
+		"include_models_dev":           "true",
+		"model_whitelist":              "free-model",
 	})
 	require.NoError(t, err)
 	require.True(t, applied)
 	snapshot := price_monitor_setting.GetPriceMonitorSetting()
 	assert.True(t, snapshot.Enabled)
+	assert.False(t, snapshot.ChannelCostMonitorEnabled)
 	assert.Equal(t, 5, snapshot.IntervalMinutes)
 	assert.Equal(t, 120, snapshot.TimeoutSeconds)
 	assert.True(t, snapshot.IncludeOfficial)
@@ -263,6 +266,14 @@ func TestSavePriceMonitorConfigGroupPersistsAndPublishes(t *testing.T) {
 	value, ok := optionRowValue(t, db, "price_monitor_setting.interval_minutes")
 	require.True(t, ok)
 	assert.Equal(t, "5", value)
+	value, ok = optionRowValue(t, db, "price_monitor_setting.channel_cost_monitor_enabled")
+	require.True(t, ok)
+	assert.Equal(t, "false", value)
+
+	applied, err = SaveConfigGroup("price_monitor_setting", map[string]string{"interval_minutes": "90"})
+	require.NoError(t, err)
+	require.True(t, applied)
+	assert.False(t, price_monitor_setting.GetPriceMonitorSetting().ChannelCostMonitorEnabled, "old clients preserve the saved global switch")
 }
 
 func TestSavePriceMonitorConfigGroupRejectsInvalidValues(t *testing.T) {
@@ -276,6 +287,7 @@ func TestSavePriceMonitorConfigGroupRejectsInvalidValues(t *testing.T) {
 		{"timeout_seconds": "0"},
 		{"timeout_seconds": "121"},
 		{"include_official": "false"},
+		{"channel_cost_monitor_enabled": "not-bool"},
 		{"unknown": "value"},
 	} {
 		applied, err := SaveConfigGroup("price_monitor_setting", values)
@@ -283,6 +295,8 @@ func TestSavePriceMonitorConfigGroupRejectsInvalidValues(t *testing.T) {
 		assert.False(t, applied)
 	}
 	_, exists := optionRowValue(t, db, "price_monitor_setting.interval_minutes")
+	assert.False(t, exists)
+	_, exists = optionRowValue(t, db, "price_monitor_setting.channel_cost_monitor_enabled")
 	assert.False(t, exists)
 }
 
@@ -534,6 +548,46 @@ func TestSaveConfigGroupIsIdempotentPerKey(t *testing.T) {
 // ---------------------------------------------------------------------------
 // persistOptionsTx —— 唯一需要真库的部分：key 是保留字，各方言引用规则不同
 // ---------------------------------------------------------------------------
+
+func TestSavePriceMonitorChannelCostMonitorEnabledOnRealDatabase(t *testing.T) {
+	requireDB(t)
+	const key = "price_monitor_setting.channel_cost_monitor_enabled"
+	originalEnabled := price_monitor_setting.GetPriceMonitorSetting().ChannelCostMonitorEnabled
+	var previousOption Option
+	previousOptionErr := DB.Where(&Option{Key: key}).Take(&previousOption).Error
+	if previousOptionErr != nil {
+		require.ErrorIs(t, previousOptionErr, gorm.ErrRecordNotFound)
+	}
+	common.OptionMapRWMutex.Lock()
+	previousMap := common.OptionMap
+	common.OptionMap = make(map[string]string)
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		if previousOptionErr == nil {
+			require.NoError(t, DB.Save(&previousOption).Error)
+		} else {
+			require.NoError(t, DB.Unscoped().Where(&Option{Key: key}).Delete(&Option{}).Error)
+		}
+		require.NoError(t, config.GlobalConfig.UpdateFromMap("price_monitor_setting", map[string]string{
+			"channel_cost_monitor_enabled": strconv.FormatBool(originalEnabled),
+		}))
+		common.OptionMapRWMutex.Lock()
+		common.OptionMap = previousMap
+		common.OptionMapRWMutex.Unlock()
+	})
+
+	for _, enabled := range []bool{false, true} {
+		applied, err := SaveConfigGroup("price_monitor_setting", map[string]string{
+			"channel_cost_monitor_enabled": strconv.FormatBool(enabled),
+		})
+		require.NoError(t, err)
+		require.True(t, applied)
+		assert.Equal(t, enabled, price_monitor_setting.GetPriceMonitorSetting().ChannelCostMonitorEnabled)
+		value, ok := optionRowValue(t, DB, key)
+		require.True(t, ok)
+		assert.Equal(t, strconv.FormatBool(enabled), value)
+	}
+}
 
 func TestPersistOptionsTxOnRealDatabase(t *testing.T) {
 	requireDB(t)

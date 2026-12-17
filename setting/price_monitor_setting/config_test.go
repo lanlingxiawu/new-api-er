@@ -12,26 +12,29 @@ func TestGetPriceMonitorSettingPublishesImmutableSnapshot(t *testing.T) {
 	original := *GetPriceMonitorSetting()
 	t.Cleanup(func() {
 		config.GlobalConfig.UpdateFromMap("price_monitor_setting", map[string]string{
-			"enabled":            strconv.FormatBool(original.Enabled),
-			"interval_minutes":   strconv.Itoa(original.IntervalMinutes),
-			"timeout_seconds":    strconv.Itoa(original.TimeoutSeconds),
-			"include_official":   strconv.FormatBool(original.IncludeOfficial),
-			"include_models_dev": strconv.FormatBool(original.IncludeModelsDev),
-			"model_whitelist":    original.ModelWhitelist,
+			"enabled":                      strconv.FormatBool(original.Enabled),
+			"channel_cost_monitor_enabled": strconv.FormatBool(original.ChannelCostMonitorEnabled),
+			"interval_minutes":             strconv.Itoa(original.IntervalMinutes),
+			"timeout_seconds":              strconv.Itoa(original.TimeoutSeconds),
+			"include_official":             strconv.FormatBool(original.IncludeOfficial),
+			"include_models_dev":           strconv.FormatBool(original.IncludeModelsDev),
+			"model_whitelist":              original.ModelWhitelist,
 		})
 	})
 
 	before := GetPriceMonitorSetting()
 	require.NoError(t, config.GlobalConfig.UpdateFromMap("price_monitor_setting", map[string]string{
-		"enabled":          "true",
-		"interval_minutes": "90",
-		"timeout_seconds":  "15",
-		"model_whitelist":  "gpt-4.1,claude-3",
+		"enabled":                      "true",
+		"channel_cost_monitor_enabled": "false",
+		"interval_minutes":             "90",
+		"timeout_seconds":              "15",
+		"model_whitelist":              "gpt-4.1,claude-3",
 	}))
 	after := GetPriceMonitorSetting()
 
 	require.NotSame(t, before, after)
 	require.True(t, after.Enabled)
+	require.False(t, after.ChannelCostMonitorEnabled)
 	require.Equal(t, 90, after.IntervalMinutes)
 	require.Equal(t, 15, after.TimeoutSeconds)
 	require.Equal(t, "gpt-4.1,claude-3", after.ModelWhitelist)
@@ -111,9 +114,28 @@ func TestIsNormalizedCoversEveryEditableField(t *testing.T) {
 	require.True(t, boundary.IsNormalized(), "boundary values are valid")
 }
 
+func TestChannelCostMonitorDefaultSurvivesLegacyOptionsLoad(t *testing.T) {
+	original := *GetPriceMonitorSetting()
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.UpdateFromMap("price_monitor_setting", map[string]string{
+			"enabled":                      strconv.FormatBool(original.Enabled),
+			"channel_cost_monitor_enabled": strconv.FormatBool(original.ChannelCostMonitorEnabled),
+		}))
+	})
+	require.NoError(t, config.GlobalConfig.UpdateFromMap("price_monitor_setting", map[string]string{
+		"channel_cost_monitor_enabled": "true",
+	}))
+
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"price_monitor_setting.enabled": "false",
+	}))
+	require.True(t, GetPriceMonitorSetting().ChannelCostMonitorEnabled)
+}
+
 // A deployment that never saved these keys runs with the design defaults.
 func TestDefaultChannelCostCheckSettings(t *testing.T) {
 	require.Equal(t, 8, defaultPriceMonitorSetting().UpstreamLogQueriesPerHost)
 	require.Equal(t, 6, defaultPriceMonitorSetting().UpstreamRatioRefreshHours)
 	require.Equal(t, 7, defaultPriceMonitorSetting().UpstreamRatioMaxAgeDays)
+	require.True(t, defaultPriceMonitorSetting().ChannelCostMonitorEnabled)
 }

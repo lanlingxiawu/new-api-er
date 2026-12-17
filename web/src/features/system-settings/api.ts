@@ -107,11 +107,12 @@ export async function getPriceMonitorChannelCosts() {
 
 export async function updatePriceMonitorCostRatio(
   channelId: number,
-  costRatio: number
+  costRatio: number,
+  source: 'manual' | 'upstream' = 'manual'
 ) {
   const res = await api.put<PriceMonitorCostRatioResponse>(
     `/api/price_monitor/channels/${channelId}/cost_ratio`,
-    { cost_ratio: costRatio }
+    { cost_ratio: costRatio, source }
   )
   return res.data
 }
@@ -123,6 +124,7 @@ export async function runPriceMonitor() {
 
 export type PriceMonitorSettingsRequest = {
   enabled: boolean
+  channel_cost_monitor_enabled: boolean
   interval_minutes: number
   timeout_seconds: number
   include_models_dev: boolean

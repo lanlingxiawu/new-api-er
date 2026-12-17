@@ -779,7 +779,11 @@ func TestCustomerRiskEpisodesSeparateAccountAndRole(t *testing.T) {
 		events[i].Action, events[i].SubjectRef = "auth.session_refresh_reuse", "same-reused-name"
 		events[i].At, events[i].Visibility, events[i].ResourceType = filter.End, 100, "account"
 	}
-	require.NoError(t, Apply(ctx, db, state, events, state, operation_setting.DefaultAuditSecuritySetting()))
+	triggers := make([]model.SecurityEvent, 0, 2*len(events))
+	for _, event := range events {
+		triggers = append(triggers, priorSessionReuseEvent(event), event)
+	}
+	require.NoError(t, Apply(ctx, db, state, triggers, state, operation_setting.DefaultAuditSecuritySetting()))
 	var alerts []model.SecurityAlert
 	require.NoError(t, db.Where("rule = ?", "session_reuse").Find(&alerts).Error)
 	require.Len(t, alerts, 3)
@@ -798,14 +802,15 @@ func TestCustomerVerifiedSessionReuseKeepsUnknownActorPrivate(t *testing.T) {
 	event := Normalize(model.AuditLog{EventId: "known-previous-refresh", CreatedAt: filter.End, UserId: 3, ActorRole: 0, Action: "auth.session_refresh_reuse", Category: model.AuditCategorySecurity, Ip: "192.0.2.1"})
 	require.Zero(t, event.ActorRole)
 	require.Equal(t, common.RoleRootUser, event.Visibility)
-	require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{event}, state, operation_setting.DefaultAuditSecuritySetting()))
+	require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(event), event}, state, operation_setting.DefaultAuditSecuritySetting()))
 	page, err := ListCustomerAlerts(ctx, db, filter)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)
 	detail, err := GetCustomerAlert(ctx, db, 1, 3, page.Items[0].ID)
 	require.NoError(t, err)
-	require.Len(t, detail.Events, 1)
-	require.Equal(t, "known-previous-refresh", detail.Events[0].EventID)
+	require.Len(t, detail.Events, 2)
+	require.Equal(t, "known-previous-refresh-prior", detail.Events[0].EventID)
+	require.Equal(t, "known-previous-refresh", detail.Events[1].EventID)
 	_, err = GetCustomerAlert(ctx, db, 1, 4, page.Items[0].ID)
 	require.ErrorIs(t, err, model.ErrCustomerAuditForbidden)
 	for _, rule := range []string{"login_failures", "password_spray", "new_login_source"} {

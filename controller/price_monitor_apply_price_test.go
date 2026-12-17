@@ -115,9 +115,3 @@ func performApplyPrice(t *testing.T, body string) (*httptest.ResponseRecorder, m
 	require.NoError(t, common.UnmarshalJsonStr(recorder.Body.String(), &response))
 	return recorder, response
 }
-
-func TestPriceMonitorFieldNameForOptionKey(t *testing.T) {
-	require.Equal(t, "model_ratio", priceMonitorFieldNameForOptionKey("ModelRatio"))
-	require.Equal(t, "audio_completion_ratio", priceMonitorFieldNameForOptionKey("AudioCompletionRatio"))
-	require.Equal(t, "Unknown", priceMonitorFieldNameForOptionKey("Unknown"))
-}

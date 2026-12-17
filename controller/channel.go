@@ -95,18 +95,40 @@ func sanitizeChannelSensitiveSettingsForDisplay(channel *model.Channel) {
 }
 
 func preserveSensitiveChannelSettingsForUpdate(channel *model.Channel, originChannel *model.Channel) {
-	if channel == nil || originChannel == nil {
+	if channel == nil || originChannel == nil || channel.Setting == nil || *channel.Setting == "" {
 		return
 	}
-	incomingSetting := channel.GetSetting()
 	originSetting := originChannel.GetSetting()
-	incomingToken := strings.TrimSpace(incomingSetting.AccountBalanceToken)
+	if originSetting.AccountBalanceToken == "" {
+		return
+	}
+	settings := map[string]json.RawMessage{}
+	if err := common.UnmarshalJsonStr(*channel.Setting, &settings); err != nil || settings == nil {
+		return
+	}
+	rawToken, provided := settings["account_balance_token"]
+	if !provided {
+		return
+	}
+	var incomingToken string
+	if err := common.Unmarshal(rawToken, &incomingToken); err != nil {
+		return
+	}
 	// 仅当提交的是脱敏占位符（编辑表单加载的 ***，用户未改动）时才保留原 Token。
 	// 空串表示用户主动清空，必须真正清除——否则旧 Token 会被悄悄恢复，无法关闭该凭证配置。
-	if incomingToken == maskedChannelSensitiveToken && originSetting.AccountBalanceToken != "" {
-		incomingSetting.AccountBalanceToken = originSetting.AccountBalanceToken
-		channel.SetSetting(incomingSetting)
+	if strings.TrimSpace(incomingToken) != maskedChannelSensitiveToken {
+		return
 	}
+	encodedToken, err := common.Marshal(originSetting.AccountBalanceToken)
+	if err != nil {
+		return
+	}
+	settings["account_balance_token"] = encodedToken
+	encoded, err := common.Marshal(settings)
+	if err != nil {
+		return
+	}
+	channel.Setting = common.GetPointer(string(encoded))
 }
 
 func channelIDsFromChannels(channels []*model.Channel) []int {
@@ -417,6 +439,7 @@ func GetAllChannels(c *gin.Context) {
 	}
 
 	fillChannelDailyUsage(channelData, statDate)
+	fillChannelCostMonitors(channelData)
 
 	// 类型统计沿用原有口径（不受类型筛选影响），但要跟随其余筛选条件。
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1, limitFilter, statDate)
@@ -584,6 +607,7 @@ func SearchChannels(c *gin.Context) {
 	// 搜索结果同样回填今日用量：否则「每日上限」筛选在搜索下能生效，列表里却看不到
 	// 今日用量那一行，同一个功能在两条路径上表现不一致。
 	fillChannelDailyUsage(pagedData, statDate)
+	fillChannelCostMonitors(pagedData)
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -611,9 +635,25 @@ func GetChannel(c *gin.Context) {
 	if channel != nil {
 		clearChannelInfo(channel)
 		sanitizeChannelSensitiveSettingsForDisplay(channel)
-		// 回填成本系数，供前端编辑表单预填
-		ratio := model.GetChannelCostRatio(channel.Id)
-		channel.CostRatio = &ratio
+		// 编辑表单需要数据库中的成本版本，不能使用可能滞后的结算缓存。
+		config, configErr := model.GetChannelCostConfig(channel.Id)
+		if configErr != nil {
+			logger.LogError(c, "failed to read channel cost config: "+configErr.Error())
+			common.ApiErrorI18n(c, i18n.MsgRetryLater)
+			return
+		}
+		channel.CostRatio = &config.CostRatio
+		channel.CostRevision = &config.Revision
+		monitor, monitorErr := model.GetChannelCostMonitor(channel.Id)
+		if monitorErr != nil {
+			logger.LogError(c, "failed to read channel cost monitor: "+monitorErr.Error())
+			common.ApiErrorI18n(c, i18n.MsgRetryLater)
+			return
+		}
+		if monitor == nil {
+			monitor = defaultChannelCostMonitor(channel)
+		}
+		channel.CostMonitor = monitor
 		channel.AccountBalanceConfigured = isChannelAccountBalanceConfigured(channel)
 		if balance, berr := model.GetChannelAccountBalance(channel.Id); berr == nil {
 			channel.AccountBalance = balance
@@ -930,6 +970,9 @@ func AddChannel(c *gin.Context) {
 	}
 
 	if addChannelRequest.Channel != nil {
+		addChannelRequest.Channel.CostMonitorDisabledAt = 0
+		addChannelRequest.Channel.CostMonitor = nil
+		addChannelRequest.Channel.CostRevision = nil
 		if err := addChannelRequest.Channel.PreserveStreamValidationSetting(&model.Channel{}); err != nil {
 			logger.LogError(c, "invalid channel stream validation setting: "+err.Error())
 			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
@@ -1701,8 +1744,15 @@ func UpdateChannel(c *gin.Context) {
 		return nil
 	}, c.GetInt("admin_token_creator_id"))
 	if err != nil {
+		if errors.Is(err, model.ErrChannelCostRevisionConflict) || errors.Is(err, model.ErrChannelCostRatioInvalid) {
+			channelCostMonitorApiError(c, err)
+			return
+		}
 		common.ApiError(c, err)
 		return
+	}
+	if channel.CostRatio != nil {
+		recordChannelCostMonitorLock(c, channel.Id)
 	}
 	if keyChanged {
 		service.RevokeRemovedChannelCredentials(originChannel, keyBefore, keyAfter)
@@ -2119,6 +2169,16 @@ func CopyChannel(c *gin.Context) {
 	// 每日上限的禁用标记是服务端管理的运行时状态，不能随浅拷贝带到副本上：
 	// 否则副本会被当成「今日因限额被禁用」，在筛选和状态列里显示错误原因，
 	// 并且到了次日会被恢复任务「恢复」成启用——而它从未被本功能禁用过。
+	if origin.CostMonitorDisabledAt > 0 {
+		clone.Status = common.ChannelStatusManuallyDisabled
+		info := clone.GetOtherInfo()
+		info["status_reason"] = ""
+		info["status_time"] = common.GetTimestamp()
+		clone.SetOtherInfo(info)
+	}
+	clone.CostMonitorDisabledAt = 0
+	clone.CostMonitor = nil
+	clone.CostRevision = nil
 	clone.DailyLimitDisabledAt = 0
 	clone.DailyLimitDisabledDate = 0
 	clone.DailyUsage = nil

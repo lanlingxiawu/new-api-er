@@ -126,6 +126,7 @@ export type SummaryDimension =
   | 'model_name'
   | 'token_name'
   | 'channel'
+  | 'channel_name'
 
 export type ExportMode = 'detail' | 'summary' | 'both'
 
@@ -272,6 +273,7 @@ export interface ExportJobPage {
   jobs: ExportJob[]
   enabled: boolean
   max_range_sec?: number
+  summary_dimensions?: SummaryDimension[]
   next_cursor?: string
   has_more?: boolean
 }

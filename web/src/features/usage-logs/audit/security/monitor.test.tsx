@@ -283,9 +283,9 @@ it('requires confirmation before deleting the reviewed alert version', async () 
   client.clear()
 })
 
-it('cleans closed alerts only after choosing a past cutoff and confirms the batch scope', async () => {
+it('cleans all closed alerts only after choosing a past cutoff and confirms the scope', async () => {
   mockAlertList()
-  vi.mocked(cleanupAlerts).mockResolvedValue({ queued: 100, has_more: true })
+  vi.mocked(cleanupAlerts).mockResolvedValue({ queued: 101, has_more: false })
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -302,6 +302,9 @@ it('cleans closed alerts only after choosing a past cutoff and confirms the batc
   fireEvent.change(within(confirm).getByLabelText('Closed on or before'), {
     target: { value: '2000-01-01' },
   })
+  expect(
+    within(confirm).getByText(/Delete all visible resolved or false-positive/)
+  ).toBeVisible()
   expect(cleanupAlerts).not.toHaveBeenCalled()
   await userEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
   await waitFor(() =>
@@ -310,10 +313,10 @@ it('cleans closed alerts only after choosing a past cutoff and confirms the batc
     )
   )
   expect(
-    await screen.findByText(
+    screen.queryByText(
       'More closed alerts remain. Run cleanup again to continue.'
     )
-  ).toBeVisible()
+  ).not.toBeInTheDocument()
   client.clear()
 })
 

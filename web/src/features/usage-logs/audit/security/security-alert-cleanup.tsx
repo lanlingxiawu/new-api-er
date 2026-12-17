@@ -37,7 +37,6 @@ export function SecurityAlertCleanup(props: {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [date, setDate] = useState('')
-  const [more, setMore] = useState(false)
   const cutoff = date
     ? Math.floor(new Date(`${date}T23:59:59`).getTime() / 1000)
     : 0
@@ -53,7 +52,6 @@ export function SecurityAlertCleanup(props: {
       toast.success(
         t('Alerts queued for deletion: {{count}}.', { count: result.queued })
       )
-      setMore(result.has_more)
       setOpen(false)
       void queryClient.invalidateQueries({ queryKey: ['audit-security'] })
       void queryClient.invalidateQueries({ queryKey: ['audit'] })
@@ -76,11 +74,6 @@ export function SecurityAlertCleanup(props: {
       >
         {title}
       </Button>
-      {more && (
-        <span role='status' className='text-muted-foreground text-xs'>
-          {t('More closed alerts remain. Run cleanup again to continue.')}
-        </span>
-      )}
       <ConfirmDialog
         open={open}
         onOpenChange={(value) => {
@@ -100,7 +93,7 @@ export function SecurityAlertCleanup(props: {
                 'Permanently delete this alert, its evidence, investigation history and delivery records? Original audit logs are retained.'
               )
             : t(
-                'Delete up to 100 visible resolved or false-positive alerts closed on or before the selected date. List filters do not apply. Original audit logs are retained.'
+                'Delete all visible resolved or false-positive alerts closed on or before the selected date. List filters do not apply. Original audit logs are retained.'
               )
         }
       >

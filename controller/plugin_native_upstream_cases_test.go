@@ -299,7 +299,7 @@ func TestDoubaoRelayedImageStreamSettlement(t *testing.T) {
 		sqlDB, err := database.DB()
 		require.NoError(t, err)
 		sqlDB.SetMaxOpenConns(1)
-		require.NoError(t, database.AutoMigrate(&model.User{}, &model.Channel{}, &model.Task{}, &model.Log{}, &model.Token{}, &model.ChannelCostConfig{}, &model.ChannelDailyUsage{}, &model.ChannelLimitPeriodUsage{}, &model.QuotaData{}))
+		require.NoError(t, database.AutoMigrate(&model.User{}, &model.Channel{}, &model.Task{}, &model.Log{}, &model.Token{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{}, &model.ChannelDailyUsage{}, &model.ChannelLimitPeriodUsage{}, &model.QuotaData{}))
 		model.DB, model.LOG_DB = database, database
 		common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 		model.InitColumnNames()

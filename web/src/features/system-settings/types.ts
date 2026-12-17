@@ -119,6 +119,8 @@ export type PriceMonitorLossLine = {
   tier?: number
   /** input / output / price，或分项键（cache_read 等）。 */
   key: string
+  /** 触发亏损的动态分支、折扣倍率或跨阶梯上下文范围。 */
+  scenario?: string
   /** 上游列表价 × 上游分组倍率。 */
   cost: number
   /** 平台价 × 最低售价倍率。 */
@@ -126,30 +128,6 @@ export type PriceMonitorLossLine = {
 }
 
 export type PriceMonitorLossKind = 'measured' | 'configured'
-
-/**
- * 改价保本下限：把平台价改到多少才对所有可比渠道都不亏（整行一个，不分渠道）。
- * 公开分享页不返回该字段。
- */
-export type PriceMonitorRepairFloor = {
-  mode: string
-  /** 保本价：可直接提交给 apply_price 的 option 字段值下限。 */
-  fields?: Record<string, number>
-  /** 对应的展示价下限（每百万 token），用于按生效 input 重算比值型字段。 */
-  display?: Record<string, number>
-  /** 每个字段的下限由哪个渠道决定。 */
-  binding?: Record<string, string>
-  /** 平台当前的 option 字段值，作为改价请求的 expected；缺失的字段 expected 为 null。 */
-  current?: Record<string, number>
-  /** 每一项在所有渠道原始报价中的最高展示价（每百万 token，按次为每次），不除售价系数。 */
-  highest?: Record<string, number>
-  /** 每一项在所有渠道原始报价中的最低展示价。 */
-  lowest?: Record<string, number>
-  /** 官方价（展示价）。 */
-  official?: Record<string, number>
-  /** 补全倍率被系统锁定时的倍率：输出价 = 输入价 × 该值，不能单独改。 */
-  locked_completion_ratio?: number
-}
 
 export type PriceMonitorSourceHeader = {
   key: string
@@ -173,7 +151,6 @@ export type PriceMonitorSourceHeader = {
 export type PriceMonitorMatrixItem = {
   model: string
   prices: Record<string, PriceMonitorPriceCell>
-  repair_floor?: PriceMonitorRepairFloor
 }
 
 export type PriceMonitorStatusResponse = {
@@ -182,6 +159,7 @@ export type PriceMonitorStatusResponse = {
   data: {
     config: {
       enabled: boolean
+      channel_cost_monitor_enabled?: boolean
       interval_minutes: number
       timeout_seconds: number
       include_official: boolean
@@ -208,6 +186,7 @@ export type PriceMonitorStatusResponse = {
         channel_models_dev: number
         above_platform: number
         loss_risk: number
+        needs_review?: number
         /** 成本系数与上游分组倍率不一致的渠道数。 */
         cost_ratio_mismatch?: number
       }

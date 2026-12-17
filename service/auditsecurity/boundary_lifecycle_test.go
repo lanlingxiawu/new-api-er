@@ -107,7 +107,7 @@ func TestRecoveryBeforeEnqueueCannotAuthorizeUsingCurrentVersion(t *testing.T) {
 	state, err := model.ClaimAuditSecurity(ctx, db, "recovery-before-queue")
 	require.NoError(t, err)
 	event := compromiseEvent("old-identity", 802, time.Now().Unix(), "8.8.8.8", "auth.session_refresh_reuse")
-	require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{event}, state, cfg))
+	require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(event), event}, state, cfg))
 	var action model.SecurityAction
 	require.NoError(t, db.Where("target_user_id = ?", 802).Take(&action).Error)
 	action, err = model.DisableUserForSecurity(ctx, db, action.ID)

@@ -1,5 +1,7 @@
 # 员工客户数据导出与管理员模板管理
 
+2026-12-09 更新：同一员工模板表、管理接口和导出抽屉现支持 `data_source=quota`。额度模板使用 `quota_data` 专属列，并支持明细、纯汇总和明细+汇总；员工仍只能导出当前名下客户，模板停用/删除会撤销运行中任务和下载。渠道 ID/名称由管理员在额度模板中显式开放。员工的额度渠道筛选使用纯数字 ID 输入，不请求候选或显示渠道名称；提交时为 JSON 数字，清空后省略该条件。模型和分组候选按客户可用分组读取 abilities 与分组配置，不再采样额度历史行。汇总的维度、身份列和名称读取均受模板字段控制，筛选权限不授予输出权限。详见 [额度数据导出：渠道名称与员工模板导出](quota-data-export-channel-name-and-employee-access.md)。下文未特别说明数据源的内容描述使用日志导出。
+
 2026-11-24 修复：管理员渠道候选改为从渠道元数据按名称或 ID 搜索，避免日志抽样漏项；显示名称和 ID，保留已删除渠道的数字 ID 筛选。详见本文末尾的渠道筛选修复记录。
 
 2026-10-27 更新：员工导出不再强制只包含消费日志。表单支持与日志列表一致的类型选择，默认全部，从客户日志列表打开时继承当前类型，候选值、预估和实际导出使用相同类型。详见 [员工导出日志类型修复](employee-export-log-type.md)。
@@ -137,7 +139,7 @@
 | 方法与相对路径 | 请求／返回 |
 | --- | --- |
 | GET `/capabilities` | `enabled,templates,columns,max_range_sec,max_customers`；`templates` 先列内置模板，再列已启用的自定义模板；`columns` 提供所有非 `AdminOnly` 列的标题，供预览使用 |
-| GET `/options` | `field,keyword,cursor,template_id`，以及必要的 `customer_ids` 和时间范围；返回 `items,next_cursor`。客户选项每页 50 条，日志值每批最多扫描 500 行 |
+| GET `/options` | `field,keyword,cursor,template_id`，以及必要的 `customer_ids` 和时间范围；返回 `items,next_cursor`。客户选项每页 50 条；使用日志值每批最多扫描 500 行；额度模型/分组只读 abilities 与分组配置，渠道 ID 不提供候选 |
 | POST `/estimate` | 参数与创建任务相同；返回授权范围内的估算 |
 | GET `/jobs` | 本人任务列表 |
 | POST `/jobs` | `template_id`（模板 key 字符串）、`timezone`、`customer_ids`、`all_customers`、`start_timestamp`、`end_timestamp`、`filters`；返回 `job_id` |

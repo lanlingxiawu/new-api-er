@@ -14,7 +14,7 @@ import (
 func TestSelfSecurityRoutesRequireSessionAndRemainReadOnly(t *testing.T) {
 	engine := gin.New()
 	SetApiRouter(engine)
-	for _, path := range []string{"/api/audit/self/security/alerts", "/api/audit/self/security/alerts/:id"} {
+	for _, path := range []string{"/api/audit/self/security/alerts", "/api/audit/self/security/alerts/:id", "/api/audit/self/security/unread-count"} {
 		rule, ok := middleware.AccessTokenRouteRule("GET " + path)
 		require.True(t, ok)
 		require.Equal(t, "session", rule.Kind())

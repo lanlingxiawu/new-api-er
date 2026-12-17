@@ -7,7 +7,7 @@ import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Label } from '@/components/ui/label'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { exportRequest } from '../employee-api'
+import { exportRequest, type EmployeeExportDataSource } from '../employee-api'
 
 interface Props {
   base?: string
@@ -20,6 +20,7 @@ interface Props {
   end?: number
   customerIds?: number[]
   templateId?: string
+  dataSource?: EmployeeExportDataSource
   logType?: number
   username?: string
   disabled?: boolean
@@ -35,7 +36,12 @@ export function ExportFilterSelect(props: Props) {
   const [keyword, setKeyword] = useState('')
   const [selected, setSelected] = useState<{ value: string; label: string }>()
   const localGroupSearch = !props.base && props.field === 'group'
-  const customName = ['group', 'model_name', 'token_name'].includes(props.field)
+  const customName = [
+    'group',
+    'use_group',
+    'model_name',
+    'token_name',
+  ].includes(props.field)
   useEffect(() => {
     const timer = setTimeout(() => setKeyword(search), 300)
     return () => clearTimeout(timer)
@@ -50,6 +56,7 @@ export function ExportFilterSelect(props: Props) {
       props.end,
       props.customerIds,
       props.templateId,
+      props.dataSource,
       props.logType,
       props.username,
       keyword,
@@ -64,6 +71,7 @@ export function ExportFilterSelect(props: Props) {
       if (props.start) params.set('start_timestamp', String(props.start))
       if (props.end) params.set('end_timestamp', String(props.end))
       if (props.templateId) params.set('template_id', props.templateId)
+      if (props.dataSource) params.set('data_source', props.dataSource)
       if (props.username) params.set('username', props.username)
       if (props.logType != null) params.set('type', String(props.logType))
       for (const id of props.customerIds ?? []) {
@@ -110,12 +118,13 @@ export function ExportFilterSelect(props: Props) {
       userId,
       props.base,
       props.field,
+      props.dataSource,
       props.value,
     ],
     queryFn: () =>
       exportRequest<{ items: { value: string; label: string }[] }>(
         'get',
-        `${props.base ?? '/api/log/export'}/options?${new URLSearchParams({ field: props.field, keyword: props.value })}`,
+        `${props.base ?? '/api/log/export'}/options?${new URLSearchParams({ field: props.field, keyword: props.value, ...(props.dataSource ? { data_source: props.dataSource } : {}) })}`,
         undefined,
         { quiet: true }
       ),

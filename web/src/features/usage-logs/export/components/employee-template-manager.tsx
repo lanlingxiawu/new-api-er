@@ -31,6 +31,7 @@ import {
   SheetFooter,
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
@@ -40,6 +41,7 @@ import {
   getEmployeeTemplates,
   getEmployeeExportColumns,
   type EmployeeExportCatalog,
+  type EmployeeExportDataSource,
   type EmployeeExportTemplate,
 } from '../employee-api'
 import { TROUBLESHOOTING_FILTERS } from '../employee-filters'
@@ -63,27 +65,61 @@ const FILTERS = [
   ),
   ...TROUBLESHOOTING_FILTERS,
 ]
+const QUOTA_FILTERS = [
+  { value: 'model_name', label: 'Model' },
+  { value: 'use_group', label: 'Group' },
+  { value: 'channel_id', label: 'Channel ID' },
+]
+const QUOTA_DIMENSION_LABELS: Record<string, string> = {
+  date: 'Date',
+  token_name: 'Token',
+  channel_name: 'Channel',
+  model_name: 'Model',
+}
 const MODE_LABELS = {
   detail: 'One row per log',
   summary: 'Aggregated summary',
   both: 'Detail + summary',
 }
 
-export function EmployeeTemplateManager() {
+function quotaDimensionAvailable(
+  dim: SummaryDimension,
+  columns: string[]
+): boolean {
+  switch (dim) {
+    case 'date':
+      return columns.includes('hour') || columns.includes('created_at')
+    case 'token_name':
+      return columns.includes('token_id') || columns.includes('token_name')
+    case 'channel_name':
+      return columns.includes('channel_id') || columns.includes('channel_name')
+    case 'model_name':
+      return columns.includes('model_name')
+    default:
+      return false
+  }
+}
+
+export function EmployeeTemplateManager(props: {
+  initialSource?: EmployeeExportDataSource
+}) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const [open, setOpen] = useState(false)
+  const [dataSource, setDataSource] = useState<EmployeeExportDataSource>(
+    props.initialSource ?? 'usage'
+  )
   const [search, setSearch] = useState('')
   const [editing, setEditing] = useState<EmployeeExportTemplate>()
   const [deleting, setDeleting] = useState<EmployeeExportTemplate>()
   const templates = useQuery({
-    queryKey: ['employee-export-templates'],
-    queryFn: getEmployeeTemplates,
+    queryKey: ['employee-export-templates', dataSource],
+    queryFn: () => getEmployeeTemplates(dataSource),
     enabled: open,
   })
   const catalog = useQuery({
-    queryKey: ['employee-export-columns'],
-    queryFn: getEmployeeExportColumns,
+    queryKey: ['employee-export-columns', dataSource],
+    queryFn: () => getEmployeeExportColumns(dataSource),
     enabled: open,
   })
   const matches = (tpl: EmployeeExportTemplate) =>
@@ -92,7 +128,10 @@ export function EmployeeTemplateManager() {
   const custom = templates.data?.custom.filter(matches) ?? []
   const remove = useMutation({
     mutationFn: () =>
-      exportRequest('delete', `${EMPLOYEE_TEMPLATE_BASE}/${deleting?.id}`),
+      exportRequest(
+        'delete',
+        `${EMPLOYEE_TEMPLATE_BASE}/${deleting?.id}?data_source=${deleting?.data_source ?? dataSource}`
+      ),
     onSuccess: () => {
       setDeleting(undefined)
       void client.invalidateQueries({ queryKey: ['employee-export-templates'] })
@@ -106,7 +145,13 @@ export function EmployeeTemplateManager() {
   })
   return (
     <>
-      <Button variant='outline' onClick={() => setOpen(true)}>
+      <Button
+        variant='outline'
+        onClick={() => {
+          setDataSource(props.initialSource ?? 'usage')
+          setOpen(true)
+        }}
+      >
         <FileText />
         {t('Employee export templates')}
       </Button>
@@ -115,6 +160,19 @@ export function EmployeeTemplateManager() {
           <DialogHeader>
             <DialogTitle>{t('Employee export templates')}</DialogTitle>
           </DialogHeader>
+          <ToggleGroup
+            value={[dataSource]}
+            variant='outline'
+            size='sm'
+            aria-label={t('Data source')}
+            onValueChange={(value) => {
+              const next = value.find((item) => item !== dataSource)
+              if (next === 'usage' || next === 'quota') setDataSource(next)
+            }}
+          >
+            <ToggleGroupItem value='usage'>{t('Usage Logs')}</ToggleGroupItem>
+            <ToggleGroupItem value='quota'>{t('Quota Data')}</ToggleGroupItem>
+          </ToggleGroup>
           <div className='flex gap-2'>
             <Input
               value={search}
@@ -130,17 +188,21 @@ export function EmployeeTemplateManager() {
                   builtin: false,
                   name: '',
                   enabled: true,
+                  data_source: dataSource,
                   version: 0,
                   format: 'csv_gz',
                   mode: 'detail',
                   columns: catalog.data?.default_columns ?? [],
-                  summary_dims: ['date'],
+                  summary_dims: dataSource === 'quota' ? [] : ['date'],
                   options: {
                     csv_bom: true,
                     header: true,
                     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
                   },
-                  allowed_filters: ['model_name', 'token_name', 'group'],
+                  allowed_filters:
+                    dataSource === 'quota'
+                      ? ['model_name', 'use_group']
+                      : ['model_name', 'token_name', 'group'],
                 })
               }
             >
@@ -160,7 +222,7 @@ export function EmployeeTemplateManager() {
               {t('Retry')}
             </Button>
           )}
-          {templates.data && (
+          {templates.data && dataSource === 'usage' && (
             <section className='space-y-2'>
               <h3 className='text-sm font-medium'>{t('Built-in templates')}</h3>
               {builtin.map((tpl) => (
@@ -179,7 +241,9 @@ export function EmployeeTemplateManager() {
                       <Badge variant='secondary'>{t('Built-in')}</Badge>
                       <span className='text-muted-foreground text-xs'>
                         {usageExportFormatLabel(tpl.mode)} ·{' '}
-                        {t(MODE_LABELS[tpl.mode])}
+                        {tpl.data_source === 'quota'
+                          ? t('One row per hourly aggregate')
+                          : t(MODE_LABELS[tpl.mode])}
                       </span>
                     </div>
                   </div>
@@ -205,7 +269,9 @@ export function EmployeeTemplateManager() {
                       </Badge>
                       <span className='text-muted-foreground text-xs'>
                         {usageExportFormatLabel(tpl.mode)} ·{' '}
-                        {t(MODE_LABELS[tpl.mode])}
+                        {tpl.data_source === 'quota'
+                          ? t('One row per hourly aggregate')
+                          : t(MODE_LABELS[tpl.mode])}
                       </span>
                     </div>
                   </div>
@@ -233,9 +299,13 @@ export function EmployeeTemplateManager() {
                   <EmptyHeader>
                     <EmptyTitle>{t('No custom templates yet')}</EmptyTitle>
                     <EmptyDescription>
-                      {t(
-                        'Add a template when employees need fields beyond the built-in reconciliation templates.'
-                      )}
+                      {dataSource === 'quota'
+                        ? t(
+                            'Add a template to let employees export quota data.'
+                          )
+                        : t(
+                            'Add a template when employees need fields beyond the built-in reconciliation templates.'
+                          )}
                     </EmptyDescription>
                   </EmptyHeader>
                 </Empty>
@@ -255,6 +325,7 @@ export function EmployeeTemplateManager() {
           template={editing}
           columns={catalog.data.columns}
           maxColumns={catalog.data.max_columns}
+          summaryDimensions={catalog.data.summary_dimensions}
           onClose={() => setEditing(undefined)}
         />
       )}
@@ -298,12 +369,20 @@ function EmployeeTemplateEditor(props: {
   template: EmployeeExportTemplate
   columns: EmployeeExportCatalog['columns']
   maxColumns: number
+  summaryDimensions?: EmployeeExportCatalog['summary_dimensions']
   onClose: () => void
 }) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const id = useId()
   const [draft, setDraft] = useState(props.template)
+  const quota = draft.data_source === 'quota'
+  const dimensions = quota
+    ? (props.summaryDimensions ?? []).map((value) => ({
+        value,
+        label: QUOTA_DIMENSION_LABELS[value] ?? value,
+      }))
+    : DIMENSIONS
   const save = useMutation({
     mutationFn: () =>
       exportRequest(
@@ -377,7 +456,19 @@ function EmployeeTemplateEditor(props: {
                   ]}
                   value={draft.mode}
                   onValueChange={(mode) => {
-                    if (mode) setDraft({ ...draft, mode: mode as ExportMode })
+                    if (!mode) return
+                    const nextMode = mode as ExportMode
+                    let format = draft.format
+                    if (quota) {
+                      format = nextMode === 'summary' ? 'xlsx' : 'csv_gz'
+                    }
+                    setDraft({
+                      ...draft,
+                      mode: nextMode,
+                      format,
+                      summary_dims:
+                        nextMode === 'detail' ? [] : draft.summary_dims,
+                    })
                   }}
                 />
               </div>
@@ -386,10 +477,14 @@ function EmployeeTemplateEditor(props: {
               <section className='space-y-2'>
                 <h3 className='text-sm font-medium'>{t('Group by')}</h3>
                 <div className='flex flex-wrap gap-3'>
-                  {DIMENSIONS.map((dim) => (
+                  {dimensions.map((dim) => (
                     <Label key={dim.value} className='flex items-center gap-2'>
                       <Checkbox
                         checked={draft.summary_dims?.includes(dim.value)}
+                        disabled={
+                          quota &&
+                          !quotaDimensionAvailable(dim.value, draft.columns)
+                        }
                         onCheckedChange={(checked) =>
                           setDraft({
                             ...draft,
@@ -431,7 +526,7 @@ function EmployeeTemplateEditor(props: {
             )}
             <Label>{t('Allowed export filters')}</Label>
             <div className='flex flex-wrap gap-3'>
-              {FILTERS.map((filter) => (
+              {(quota ? QUOTA_FILTERS : FILTERS).map((filter) => (
                 <Label key={filter.value} className='flex items-center gap-2'>
                   <Checkbox
                     checked={draft.allowed_filters?.includes(filter.value)}
@@ -486,14 +581,24 @@ function EmployeeTemplateEditor(props: {
                   </Label>
                 ))}
             </div>
-            {draft.mode !== 'summary' && (
+            {(draft.mode !== 'summary' || quota) && (
               <section className='space-y-2'>
                 <h3 className='text-sm font-medium'>{t('Export columns')}</h3>
                 <ColumnPicker
                   columns={props.columns}
                   selected={draft.columns}
                   maxColumns={props.maxColumns}
-                  onChange={(columns) => setDraft({ ...draft, columns })}
+                  onChange={(columns) =>
+                    setDraft({
+                      ...draft,
+                      columns,
+                      summary_dims: quota
+                        ? draft.summary_dims.filter((dim) =>
+                            quotaDimensionAvailable(dim, columns)
+                          )
+                        : draft.summary_dims,
+                    })
+                  }
                 />
               </section>
             )}

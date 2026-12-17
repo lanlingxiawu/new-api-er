@@ -56,6 +56,12 @@ function mockApi(options: {
     model: string,
     pricing: PricingRecord
   ) => Record<string, unknown> | Promise<Record<string, unknown>>
+  evaluate?: () => {
+    results: {
+      scenario_id: string
+      sides: { source_key: string; status: string; amount_usd?: number }[]
+    }[]
+  }
 }) {
   const calls = {
     convert: [] as { model_name: string; pricing: PricingRecord }[],
@@ -124,7 +130,12 @@ function mockApi(options: {
       return {
         data: {
           success: true,
-          data: { results: [], coverage: 'scenarios_only', checked_at: 100 },
+          data: {
+            coverage: 'scenarios_only',
+            checked_at: 100,
+            results: [],
+            ...options.evaluate?.(),
+          },
         },
       }
     }
@@ -420,18 +431,9 @@ test('change summary compares converted prices against legacy effective prices',
   })
   renderForm(['legacy-token'])
   await screen.findByRole('textbox', { name: 'Input price' })
-  // Conversion alone shows the conversion note instead of rows that pretend
-  // the prices used to be unpriced.
-  expect(
-    await screen.findByText('Converted to dynamic pricing', { exact: false })
-  ).toBeInTheDocument()
-  expect(
-    screen.queryByText(
-      (_content, element) =>
-        element?.tagName === 'P' &&
-        (element.textContent ?? '').includes('Not separately priced →')
-    )
-  ).not.toBeInTheDocument()
+  // Conversion alone must not create pending changes or pretend the prices were unpriced.
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  expect(screen.queryByText('Price changes')).not.toBeInTheDocument()
   // Editing compares against the legacy effective price, not "unpriced".
   fireEvent.change(screen.getByRole('textbox', { name: 'Input price' }), {
     target: { value: '3' },
@@ -443,6 +445,58 @@ test('change summary compares converted prices against legacy effective prices',
         element.textContent === '0–∞ · Input price: $1 → $3'
     )
   ).toBeInTheDocument()
+  expect(
+    screen.queryByText(
+      (_content, element) =>
+        element?.tagName === 'P' &&
+        (element.textContent ?? '').includes('Not separately priced →')
+    )
+  ).not.toBeInTheDocument()
+})
+
+test('hides a scenario result taken before silent conversion replaces the draft', async () => {
+  let releaseConvert: (value: Record<string, unknown>) => void = () => {}
+  const pending = new Promise<Record<string, unknown>>((resolve) => {
+    releaseConvert = resolve
+  })
+  mockApi({
+    entries: [
+      {
+        model_name: 'legacy-token',
+        version: 'v1',
+        configured: { ModelRatio: 2, CompletionRatio: 4 },
+        effective: { ModelRatio: 2, CompletionRatio: 4 },
+      },
+    ],
+    convert: () => pending,
+    evaluate: () => ({
+      results: [
+        {
+          scenario_id: 'example',
+          sides: [
+            { source_key: 'platform', status: 'evaluated', amount_usd: 0.002 },
+            { source_key: 'draft', status: 'evaluated', amount_usd: 0.003 },
+          ],
+        },
+      ],
+    }),
+  })
+  renderForm(['legacy-token'])
+  expect(await screen.findByText('Preparing conversion...')).toBeInTheDocument()
+  await userEvent.click(screen.getByText('Try a usage example'))
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Calculate example cost' })
+  )
+  expect(await screen.findByText(/Current cost/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  releaseConvert({
+    effective: { ModelRatio: 2, CompletionRatio: 4 },
+    expression: 'tier("base", p * 1 + c * 4)',
+  })
+  await waitFor(() =>
+    expect(screen.queryByText(/Current cost/)).not.toBeInTheDocument()
+  )
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
 })
 
 test('an already expression-backed model opens without a conversion call', async () => {
@@ -510,7 +564,7 @@ test('unsupported conversion lists the problem, blocks saving and shows the reas
   expect(calls.apply).toHaveLength(0)
 })
 
-test('batch sessions auto-convert legacy entries and submit only changed models', async () => {
+test('batch sessions auto-convert legacy previews without marking them dirty until edited', async () => {
   vi.stubGlobal(
     'confirm',
     vi.fn(() => true)
@@ -542,20 +596,99 @@ test('batch sessions auto-convert legacy entries and submit only changed models'
   })
   renderForm(['expr-a', 'legacy-b'])
   await waitFor(() =>
+    expect(calls.convert.map((call) => call.model_name)).toEqual(['legacy-b'])
+  )
+  // Auto-conversion alone must NOT enable saving or submit untouched models.
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+
+  // Editing only expr-a must submit only expr-a, never piggybacking legacy-b.
+  const input = await screen.findByRole('textbox', { name: 'Input price' })
+  fireEvent.change(input, { target: { value: '4' } })
+  await waitFor(() =>
     expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
   )
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-  expect(calls.convert.map((call) => call.model_name)).toEqual(['legacy-b'])
   await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
   await waitFor(() => expect(calls.apply).toHaveLength(1))
   const changes = calls.apply[0]?.changes ?? []
-  // The untouched expression model is not submitted.
-  expect(changes.map((change) => change.model_name)).toEqual(['legacy-b'])
-  expect(changes[0]?.expected_version).toBe('v2')
-  expect(changes[0]?.pricing['billing_setting.billing_expr']).toBe(
-    'tier("base", p * 1)'
+  expect(changes.map((change) => change.model_name)).toEqual(['expr-a'])
+  expect(changes[0]?.expected_version).toBe('v1')
+  expect(changes[0]?.pricing['billing_setting.billing_expr']).toContain('p * 4')
+})
+
+test('shows current active dynamic rules in USD and preserves request-rule suffix on edit', async () => {
+  const dynamicExpr =
+    '(tier("standard", p * 3 + c * 15)) * (param("tier") == "flex" ? 0.5 : 1)'
+  const pricing = {
+    'billing_setting.billing_mode': 'tiered_expr',
+    'billing_setting.billing_expr': dynamicExpr,
+  }
+  const calls = mockApi({
+    entries: [
+      {
+        model_name: 'dyn-discount',
+        version: 'v1',
+        configured: pricing,
+        effective: pricing,
+      },
+    ],
+  })
+  renderForm(['dyn-discount'])
+  expect(await screen.findByText('Current active pricing rules')).toBeVisible()
+  expect(screen.getByText(/0\.5/)).toBeVisible()
+  expect(screen.getByText(/Static reference price/)).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+
+  const input = screen.getByRole('textbox', { name: 'Input price' })
+  fireEvent.change(input, { target: { value: '6' } })
+  await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+  await waitFor(() => expect(calls.apply).toHaveLength(1))
+  const savedExpr = String(
+    calls.apply[0]?.changes[0]?.pricing['billing_setting.billing_expr']
   )
-  expect(changes[0]?.pricing.ModelRatio).toBe(1)
+  expect(savedExpr).toContain('p * 6')
+  expect(savedExpr).toContain('(param("tier") == "flex" ? 0.5 : 1)')
+})
+
+test('cancelling restore default on a converted legacy model restores the converted baseline', async () => {
+  const calls = mockApi({
+    entries: [
+      {
+        model_name: 'legacy-keep',
+        version: 'v1',
+        configured: { ModelRatio: 1 },
+        effective: { ModelRatio: 1 },
+        completion_locked: false,
+      },
+    ],
+    convert: () => ({
+      effective: { ModelRatio: 1 },
+      expression: 'tier("base", p * 2)',
+    }),
+  })
+  renderForm(['legacy-keep'])
+  expect(
+    await screen.findByRole('textbox', { name: 'Input price' })
+  ).toHaveValue('2')
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Restore default pricing' })
+  )
+  const confirmDialog = await screen.findByRole('alertdialog')
+  await userEvent.click(
+    within(confirmDialog).getByRole('button', {
+      name: 'Restore default pricing',
+    })
+  )
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Keep current pricing' })
+  )
+  expect(screen.getByRole('button', { name: 'Save changes' })).toBeDisabled()
+  expect(screen.getByRole('textbox', { name: 'Input price' })).toHaveValue('2')
+  expect(calls.apply).toHaveLength(0)
 })
 
 test('a percentage batch adjustment remounts the active editor with scaled prices', async () => {
@@ -592,7 +725,7 @@ test('a percentage batch adjustment remounts the active editor with scaled price
   const input = await screen.findByRole('textbox', { name: 'Input price' })
   expect(input).toHaveValue('2')
   await waitFor(() =>
-    expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled()
+    expect(calls.convert.map((call) => call.model_name)).toEqual(['legacy-b'])
   )
   await userEvent.click(
     screen.getByRole('button', { name: 'Increase by percent' })

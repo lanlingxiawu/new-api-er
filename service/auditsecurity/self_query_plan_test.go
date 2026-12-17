@@ -26,7 +26,7 @@ func TestSelfSecurityQueryPlans(t *testing.T) {
 		if i%200 == 0 {
 			actorID = 31
 		}
-		alerts[i] = model.SecurityAlert{ActorID: actorID, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - int64(i)}
+		alerts[i] = model.SecurityAlert{ActorID: actorID, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - int64(i), UpdatedAt: now - int64(i)}
 		if i%3 == 0 {
 			role := 1
 			alerts[i].ActorID, alerts[i].ActorRole = 0, 0
@@ -71,10 +71,18 @@ func TestSelfSecurityQueryPlans(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, next.Items, 5)
 	require.Empty(t, next.NextCursor)
+	unread, err := CountSelfSecurityAlerts(t.Context(), db, 31, SelfSecurityReadCursor{})
+	require.NoError(t, err)
+	require.Greater(t, unread.Count, 0)
+	require.NotNil(t, unread.Latest)
 	alertQueries := captured["audit_security_alerts"]
 	require.Greater(t, len(alertQueries), 2)
 	for _, query := range alertQueries {
-		assertSelfSecurityQueryPlan(t, db, query, "actor_id", "last_seen")
+		timeColumn := "last_seen"
+		if strings.Contains(query.sql, "updated_at") {
+			timeColumn = "updated_at"
+		}
+		assertSelfSecurityQueryPlan(t, db, query, "actor_id", timeColumn)
 	}
 	detail, err := GetSelfSecurityAlert(t.Context(), db, 31, page.Items[0].ID)
 	require.NoError(t, err)
@@ -110,9 +118,17 @@ func assertSelfSecurityQueryPlan(t *testing.T, db *gorm.DB, query alertPlanQuery
 	if db.Dialector.Name() == "mysql" {
 		require.NotEmpty(t, plan)
 		if accountColumn == "actor_id" {
-			require.Equal(t, "idx_sec_customer_time", plan[0]["key"])
+			expected := "idx_sec_customer_time"
+			if timeColumn == "updated_at" {
+				expected = "idx_sec_customer_updated"
+			}
+			require.Equal(t, expected, plan[0]["key"])
 		} else if accountColumn == "target_user_id" {
-			require.Equal(t, "idx_sec_target_time", plan[0]["key"])
+			expected := "idx_sec_target_time"
+			if timeColumn == "updated_at" {
+				expected = "idx_sec_target_updated"
+			}
+			require.Equal(t, expected, plan[0]["key"])
 		} else {
 			alertIndex := false
 			for _, row := range plan {

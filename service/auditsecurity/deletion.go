@@ -44,32 +44,15 @@ func DeleteAlert(ctx context.Context, db *gorm.DB, role int, id, version int64) 
 func CleanupClosedAlerts(ctx context.Context, db *gorm.DB, role int, closedBefore int64) (AlertCleanupResult, error) {
 	var result AlertCleanupResult
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		for _, status := range []string{"resolved", "false_positive"} {
-			var candidates []model.SecurityAlert
-			activeGroups := tx.Table("audit_security_response_links AS l").Select("l.alert_id").Joins("JOIN audit_security_response_groups AS g ON g.id = l.group_id").Where("g.state = ?", "active")
-			err := model.SecurityVisibleQuery(tx.Model(&model.SecurityAlert{}), role).
-				Select("id,version").Where("status = ? AND closed_at > 0 AND closed_at <= ? AND (purge_state = ? OR purge_state IS NULL)", status, closedBefore, "").
-				Where("id NOT IN (?)", activeGroups).
-				Order("closed_at ASC").Order("id ASC").Limit(101 - result.Queued).Find(&candidates).Error
-			if err != nil {
-				return err
-			}
-			for _, alert := range candidates {
-				if result.Queued == 100 {
-					result.HasMore = true
-					break
-				}
-				r := tx.Model(&model.SecurityAlert{}).Where("id = ? AND version = ? AND (purge_state = ? OR purge_state IS NULL)", alert.ID, alert.Version, "").
-					Updates(map[string]any{"purge_state": "deleting", "version": gorm.Expr("version + 1"), "updated_at": time.Now().Unix()})
-				if r.Error != nil {
-					return r.Error
-				}
-				result.Queued += int(r.RowsAffected)
-			}
-			if result.HasMore {
-				break
-			}
+		activeGroups := tx.Table("audit_security_response_links AS l").Select("l.alert_id").Joins("JOIN audit_security_response_groups AS g ON g.id = l.group_id").Where("g.state = ?", "active")
+		r := model.SecurityVisibleQuery(tx.Model(&model.SecurityAlert{}), role).
+			Where("status IN ? AND closed_at > 0 AND closed_at <= ? AND (purge_state = ? OR purge_state IS NULL)", []string{"resolved", "false_positive"}, closedBefore, "").
+			Where("id NOT IN (?)", activeGroups).
+			Updates(map[string]any{"purge_state": "deleting", "version": gorm.Expr("version + 1"), "updated_at": time.Now().Unix()})
+		if r.Error != nil {
+			return r.Error
 		}
+		result.Queued = int(r.RowsAffected)
 		if result.Queued == 0 {
 			return nil
 		}

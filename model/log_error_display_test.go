@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -259,4 +260,182 @@ func TestFormatUserLogs_DisabledSkipsLanguageLookup(t *testing.T) {
 	userLogLanguage = func(userId int) string { t.Fatal("no lookup while disabled"); return "" }
 	t.Cleanup(func() { userLogLanguage = previous })
 	formatUserLogs([]*Log{upstreamErrorLog(), streamFailedConsumeLog()}, 0)
+}
+
+func TestPrivilegedLogViews_MaskOnlyMatchedErrorRules(t *testing.T) {
+	previous := userLogLanguage
+	userLogLanguage = func(int) string { return "en" }
+	t.Cleanup(func() { userLogLanguage = previous })
+	withLiveRelayErrorDisplay(t, operation_setting.RelayErrorDisplaySetting{
+		Enabled: true, HideUpstreamErrors: true, DefaultMessage: "Fallback",
+		Rules: `[
+			{"groups":["vip"],"source":"any","keywords":["no available channel"],"action":"replace","message":"Model unavailable","status_code":503},
+			{"source":"upstream","keywords":["context length"],"action":"keep"},
+			{"source":"any","keywords":["secret"],"action":"edit","edits":[{"find":"secret","replace":"hidden"}]},
+			{"source":"upstream","error_codes":["insufficient_quota"],"action":"replace","message":"Stream busy"}
+		]`,
+	})
+	logs := []*Log{
+		{Type: LogTypeError, UserId: 1, Group: "auto", RequestId: "rid-rule", Content: "No available channel for model gpt-6-luna under group private (request id: rid-rule)",
+			Other: `{"error_type":"openai_error","error_code":"bad_response_status_code","status_code":500,"admin_info":{"use_channel":["7"],"relay_error_group":"vip"},"big":9007199254740993}`},
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-edit", Content: "upstream secret (request id: rid-edit)",
+			Other: `{"error_type":"openai_error","error_code":"bad_response_status_code","status_code":500,"admin_info":{"use_channel":["7"]}}`},
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-keep", Content: "maximum context length exceeded (request id: rid-keep)",
+			Other: `{"error_type":"openai_error","error_code":"bad_response_status_code","status_code":400}`},
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-fallback", Content: "unmatched upstream detail (request id: rid-fallback)",
+			Other: `{"error_type":"openai_error","error_code":"bad_response_status_code","status_code":500}`},
+		streamFailureLogWithInput(operation_setting.RelayStreamErrorCode, "insufficient_quota"),
+		{Type: LogTypeConsume, UserId: 1, Content: "billing", Other: `{"model_ratio":1}`},
+	}
+	want := []string{
+		"Model unavailable (request id: rid-rule)",
+		"upstream hidden (request id: rid-edit)",
+		"maximum context length exceeded (request id: rid-keep)",
+		"unmatched upstream detail (request id: rid-fallback)",
+		"Stream busy (request id: rid-sm)",
+		"billing",
+	}
+	for _, index := range []int{0, 1, 4} {
+		assert.Equal(t, want[index], MaskErrorLogContentForUser(logs[index], "en"), "the privileged view must equal the corresponding user content")
+	}
+
+	formatters := []struct {
+		name   string
+		format func([]*Log)
+	}{
+		{name: "admin", format: FormatAdminLogs},
+		{name: "root", format: FormatRootLogs},
+		{name: "employee", format: formatEmployeeLogs},
+	}
+	for _, formatter := range formatters {
+		t.Run(formatter.name, func(t *testing.T) {
+			cloned := make([]*Log, len(logs))
+			originalOther := make([]string, len(logs))
+			for i, log := range logs {
+				copyLog := *log
+				cloned[i] = &copyLog
+				originalOther[i] = log.Other
+			}
+			formatter.format(cloned)
+			for i, log := range cloned {
+				assert.Equal(t, want[i], log.Content)
+				assert.Equal(t, originalOther[i], log.Other, "content presentation must not mask the original diagnostic metadata")
+			}
+		})
+	}
+}
+
+func TestPrivilegedLogViews_TruncatedKeepStaysOriginal(t *testing.T) {
+	lookups := make(map[int]int)
+	previous := userLogLanguage
+	userLogLanguage = func(userId int) string {
+		lookups[userId]++
+		return "en"
+	}
+	t.Cleanup(func() { userLogLanguage = previous })
+	withLiveRelayErrorDisplay(t, operation_setting.RelayErrorDisplaySetting{
+		Enabled: true, HideUpstreamErrors: true, DefaultMessage: "Fallback",
+		Rules: `[
+			{"source":"upstream","keywords":["context length"],"action":"keep"},
+			{"source":"upstream","error_codes":["insufficient_quota"],"action":"replace","message":"Stream busy"},
+			{"source":"any","keywords":["secret"],"action":"replace","message":"Hidden"}
+		]`,
+	})
+	longKeep := "maximum context length exceeded " + strings.Repeat("a", operation_setting.MaxRelayErrorMatchLen)
+	longKeepContent := longKeep + " (request id: rid-long)"
+	longKeepOther := `{"error_type":"openai_error","error_code":"context_length_exceeded","status_code":400,"admin_info":{"use_channel":["7"]},"big":9007199254740993}`
+	streamKeepContent := "stored stream original that must stay (request id: rid-stream-keep)"
+	streamKeepOther := `{"error_code":"upstream_stream_error","admin_info":{"use_channel":["7"],"stream_error_code":"upstream_stream_error","stream_error_message":"context length exceeded","stream_error_truncated":true},"stream_result":{"failed":true,"settlement_state":"failed","usage_source":"none"},"big":9007199254740993}`
+	longReplace := "secret " + strings.Repeat("b", operation_setting.MaxRelayErrorMatchLen)
+	streamReplaceOther := `{"error_code":"upstream_stream_error","admin_info":{"use_channel":["7"],"stream_error_code":"insufficient_quota","stream_error_message":"quota low","stream_error_truncated":true},"stream_result":{"failed":true,"settlement_state":"failed","usage_source":"none"}}`
+	logs := []*Log{
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-long", Content: longKeepContent, Other: longKeepOther},
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-stream-keep", Content: streamKeepContent, Other: streamKeepOther},
+		{Type: LogTypeError, UserId: 2, RequestId: "rid-replace", Content: longReplace + " (request id: rid-replace)", Other: `{"error_type":"openai_error","error_code":"bad_response_status_code","status_code":500}`},
+		{Type: LogTypeError, UserId: 2, RequestId: "rid-stream-replace", Content: "billing note (request id: rid-stream-replace)", Other: streamReplaceOther},
+	}
+	assert.NotEqual(t, longKeepContent, MaskErrorLogContentForUser(logs[0], "en"), "the user view still applies the length cap")
+	assert.NotEqual(t, streamKeepContent, MaskErrorLogContentForUser(logs[1], "en"), "the user view still uses the recorded frame text")
+	assert.Equal(t, longKeepContent, logs[0].Content)
+	assert.Equal(t, streamKeepContent, logs[1].Content)
+
+	want := []string{
+		longKeepContent,
+		streamKeepContent,
+		"Hidden (request id: rid-replace)",
+		"Stream busy (request id: rid-stream-replace)",
+	}
+	originalOther := []string{longKeepOther, streamKeepOther, logs[2].Other, streamReplaceOther}
+	for _, formatter := range []struct {
+		name   string
+		format func([]*Log)
+	}{
+		{name: "admin", format: FormatAdminLogs},
+		{name: "root", format: FormatRootLogs},
+		{name: "employee", format: formatEmployeeLogs},
+	} {
+		t.Run(formatter.name, func(t *testing.T) {
+			cloned := make([]*Log, len(logs))
+			for i, log := range logs {
+				copyLog := *log
+				cloned[i] = &copyLog
+			}
+			formatter.format(cloned)
+			for i, log := range cloned {
+				assert.Equal(t, want[i], log.Content)
+				assert.Equal(t, originalOther[i], log.Other)
+			}
+		})
+	}
+	assert.Zero(t, lookups[1], "a truncated keep does not need the owner's language")
+	assert.Equal(t, 3, lookups[2], "each privileged formatter looks the owner up once")
+}
+
+func TestPrivilegedLogViews_DisabledSkipsLanguageLookup(t *testing.T) {
+	withLiveRelayErrorDisplay(t, operation_setting.RelayErrorDisplaySetting{
+		Enabled: false,
+		Rules:   `[{"source":"any","action":"replace","message":"Unavailable"}]`,
+	})
+	previous := userLogLanguage
+	userLogLanguage = func(userId int) string { t.Fatal("no lookup while disabled"); return "" }
+	t.Cleanup(func() { userLogLanguage = previous })
+	for _, format := range []func([]*Log){FormatAdminLogs, FormatRootLogs, formatEmployeeLogs} {
+		log := &Log{Type: LogTypeError, UserId: 1, Content: "original"}
+		format([]*Log{log})
+		assert.Equal(t, "original", log.Content)
+	}
+}
+
+func TestPrivilegedLogViews_EditFallbackUsesOwnerLanguageOncePerUser(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	withLiveRelayErrorDisplay(t, operation_setting.RelayErrorDisplaySetting{
+		Enabled: true,
+		Rules:   `[{"source":"any","keywords":["secret"],"action":"edit","edits":[{"find":"secret","replace":""}]}]`,
+	})
+	languages := map[int]string{1: i18n.LangEn, 2: i18n.LangZhCN}
+	lookups := make(map[int]int)
+	previous := userLogLanguage
+	userLogLanguage = func(userId int) string {
+		lookups[userId]++
+		return languages[userId]
+	}
+	t.Cleanup(func() { userLogLanguage = previous })
+
+	logs := []*Log{
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-en", Content: "secret (request id: rid-en)"},
+		{Type: LogTypeError, UserId: 2, RequestId: "rid-zh-1", Content: "secret (request id: rid-zh-1)"},
+		{Type: LogTypeError, UserId: 2, RequestId: "rid-zh-2", Content: "secret (request id: rid-zh-2)"},
+		{Type: LogTypeError, UserId: 3, RequestId: "rid-unmatched", Content: "unmatched (request id: rid-unmatched)"},
+	}
+	FormatAdminLogs(logs)
+
+	english := i18n.Translate(i18n.LangEn, i18n.MsgRelayErrorDefaultMessage)
+	chinese := i18n.Translate(i18n.LangZhCN, i18n.MsgRelayErrorDefaultMessage)
+	assert.Equal(t, english+" (request id: rid-en)", logs[0].Content)
+	assert.Equal(t, chinese+" (request id: rid-zh-1)", logs[1].Content)
+	assert.Equal(t, chinese+" (request id: rid-zh-2)", logs[2].Content)
+	assert.Equal(t, "unmatched (request id: rid-unmatched)", logs[3].Content)
+	assert.Equal(t, 1, lookups[1])
+	assert.Equal(t, 1, lookups[2])
+	assert.Zero(t, lookups[3], "an unmatched rule does not need the owner's language")
 }

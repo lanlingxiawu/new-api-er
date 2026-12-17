@@ -23,12 +23,13 @@ const (
 )
 
 type PriceMonitorSetting struct {
-	Enabled          bool   `json:"enabled"`
-	IntervalMinutes  int    `json:"interval_minutes"`
-	TimeoutSeconds   int    `json:"timeout_seconds"`
-	IncludeOfficial  bool   `json:"include_official"`
-	IncludeModelsDev bool   `json:"include_models_dev"`
-	ModelWhitelist   string `json:"model_whitelist"`
+	Enabled                   bool   `json:"enabled"`
+	ChannelCostMonitorEnabled bool   `json:"channel_cost_monitor_enabled"`
+	IntervalMinutes           int    `json:"interval_minutes"`
+	TimeoutSeconds            int    `json:"timeout_seconds"`
+	IncludeOfficial           bool   `json:"include_official"`
+	IncludeModelsDev          bool   `json:"include_models_dev"`
+	ModelWhitelist            string `json:"model_whitelist"`
 	// CustomEndpoints 是人工指定的渠道价格接口：key 为渠道 ID，value 为端点路径或完整地址。
 	// 没有配置的渠道由巡检自动按 /api/pricing、/api/ratio_config 顺序探测。
 	CustomEndpoints map[string]string `json:"custom_endpoints"`
@@ -43,6 +44,7 @@ type PriceMonitorSetting struct {
 func defaultPriceMonitorSetting() PriceMonitorSetting {
 	return PriceMonitorSetting{
 		Enabled:                   false,
+		ChannelCostMonitorEnabled: true,
 		IntervalMinutes:           defaultIntervalMinutes,
 		TimeoutSeconds:            defaultTimeoutSeconds,
 		IncludeOfficial:           true,

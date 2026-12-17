@@ -1068,7 +1068,7 @@ func runChannelTestWorkers(
 					}
 
 					result := channelTestSummary{}
-					if channel != nil && channel.Status != common.ChannelStatusManuallyDisabled {
+					if channel != nil && channel.Status != common.ChannelStatusManuallyDisabled && !model.IsCostMonitorDisabled(channel) {
 						result = run(ctx, channel)
 					}
 
@@ -1188,6 +1188,10 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, mode string) []*m
 		// 被动恢复模式会把它们立刻重新启用，等于让每日上限失效。
 		if service.IsDailyLimitDisabled(channel) {
 			common.SysLog(fmt.Sprintf("skip channel test for daily-limit disabled channel: channel_id=%d", channel.Id))
+			continue
+		}
+		if model.IsCostMonitorDisabled(channel) {
+			common.SysLog(fmt.Sprintf("skip channel test for cost-monitor disabled channel: channel_id=%d", channel.Id))
 			continue
 		}
 		if mode == operation_setting.ChannelTestModeAutoBanOnly && !channel.GetAutoBan() {

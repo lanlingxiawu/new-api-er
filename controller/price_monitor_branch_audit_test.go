@@ -46,6 +46,7 @@ func restorePriceMonitorSettingForAudit(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, config.GlobalConfig.UpdateFromMap("price_monitor_setting", map[string]string{
 			"enabled":                       strconv.FormatBool(original.Enabled),
+			"channel_cost_monitor_enabled":  strconv.FormatBool(original.ChannelCostMonitorEnabled),
 			"interval_minutes":              strconv.Itoa(original.IntervalMinutes),
 			"timeout_seconds":               strconv.Itoa(original.TimeoutSeconds),
 			"include_official":              strconv.FormatBool(original.IncludeOfficial),
@@ -61,8 +62,9 @@ func restorePriceMonitorSettingForAudit(t *testing.T) {
 
 // ── loss math ───────────────────────────────────────────────────────────────
 
-// Only dimensions both sides configure, with a positive platform price (the divisor), take part.
-func TestPriceMonitorAuditComparableDimensionsSkipZeroPlatformAndOneSidedPrices(t *testing.T) {
+// Zero platform price with positive upstream cost reports a measured loss
+// without producing +Inf in MeasuredFactor; one-sided missing lanes are skipped.
+func TestPriceMonitorAuditZeroPlatformReportsLossAndSkipsOneSidedLanes(t *testing.T) {
 	platform := PriceMonitorPriceCell{
 		Mode:   priceMonitorModeToken,
 		Input:  floatPointer(0),
@@ -81,75 +83,64 @@ func TestPriceMonitorAuditComparableDimensionsSkipZeroPlatformAndOneSidedPrices(
 			{Key: priceMonitorLaneAudioInput, Price: floatPointer(1)},
 		},
 	}
-	dimensions, comparable := priceMonitorComparableDimensions(platform, source)
-	require.True(t, comparable)
-	require.Len(t, dimensions, 1, "free input (divisor 0), missing source output, unset platform image and platform-less audio are skipped")
-	assert.Equal(t, priceMonitorLaneCacheRead, dimensions[0].Key)
-	factor, ok := priceMonitorMeasuredFactor(platform, source)
-	require.True(t, ok)
-	assert.InDelta(t, 1.5, factor, 1e-9)
+	eval := evaluatePriceMonitorQuotesLoss("m", priceMonitorNormalizeQuote(platform, true), priceMonitorNormalizeQuote(source, false), 1, 1, "ch")
+	require.True(t, eval.Comparable)
+	require.True(t, eval.HasZeroPlatformLoss)
+	assert.Nil(t, eval.MeasuredFactor, "zero platform price must not emit +Inf")
+	require.Len(t, eval.Lines, 2, "both free input ($5 vs $0) and cache_read ($3 vs $2) lose money")
 
-	_, ok = priceMonitorMeasuredFactor(
-		PriceMonitorPriceCell{Mode: priceMonitorModeToken, Input: floatPointer(0)},
-		PriceMonitorPriceCell{Mode: priceMonitorModeToken, Input: floatPointer(9)})
-	assert.False(t, ok, "no dimension left: no verdict rather than a division by zero")
-
-	_, comparable = priceMonitorComparableDimensions(platform, PriceMonitorPriceCell{UnavailableReason: priceMonitorUnavailableSourceFailed})
-	assert.False(t, comparable, "a failed source is never compared")
-	_, comparable = priceMonitorComparableDimensions(platform, PriceMonitorPriceCell{Mode: priceMonitorModeRequest, Price: floatPointer(1)})
-	assert.False(t, comparable, "different billing modes are not comparable")
+	failedEval := evaluatePriceMonitorQuotesLoss("m", priceMonitorNormalizeQuote(platform, true), priceMonitorNormalizeQuote(PriceMonitorPriceCell{UnavailableReason: priceMonitorUnavailableSourceFailed}, false), 1, 1, "ch")
+	assert.False(t, failedEval.Comparable, "a failed source is never compared")
+	mismatchEval := evaluatePriceMonitorQuotesLoss("m", priceMonitorNormalizeQuote(platform, true), priceMonitorNormalizeQuote(PriceMonitorPriceCell{Mode: priceMonitorModeRequest, Price: floatPointer(1)}, false), 1, 1, "ch")
+	assert.False(t, mismatchEval.Comparable, "token and per-request modes are not comparable")
 }
 
-// A model given away for free has no measured verdict (documented: the divisor is 0), but the
-// repair floor still tells the admin the break-even price.
-func TestPriceMonitorAuditFreePlatformPriceStillGetsABreakEvenFloor(t *testing.T) {
+// A model given away for free (0) against a positive channel cost now reports
+// a measured loss with explicit loss lines and no +Inf measured factor.
+func TestPriceMonitorAuditFreePlatformPriceReportsMeasuredLoss(t *testing.T) {
 	headers := priceMonitorLossHeaders()
 	items := []PriceMonitorMatrixItem{{Model: "m", Prices: map[string]PriceMonitorPriceCell{
-		priceMonitorPlatformKey: {Mode: priceMonitorModeToken, Input: floatPointer(0), optionFields: map[string]float64{"model_ratio": 0}},
+		priceMonitorPlatformKey: {Mode: priceMonitorModeToken, Input: floatPointer(0)},
 		"channel-a":             {Mode: priceMonitorModeToken, Input: floatPointer(9), Different: true, InputDifferent: true},
 	}}}
 	contexts := priceMonitorLossContexts(0.9, 0.5)
 	applyPriceMonitorLossVerdicts(headers, items, contexts)
-	applyPriceMonitorRepairFloors(headers, items, contexts)
 
-	assert.Empty(t, items[0].Prices["channel-a"].LossKinds)
-	require.NotNil(t, items[0].RepairFloor)
-	assert.InDelta(t, 9/0.9/2, items[0].RepairFloor.Fields["model_ratio"], 1e-9)
-	assert.Equal(t, "channel-a", items[0].RepairFloor.Binding["model_ratio"])
+	cell := items[0].Prices["channel-a"]
+	assert.Equal(t, []string{priceMonitorLossKindMeasured}, cell.LossKinds)
+	assert.Nil(t, cell.MeasuredFactor)
+	require.Len(t, cell.LossLines, 1)
+	assert.InDelta(t, 9, cell.LossLines[0].Cost, 1e-9)
+	assert.Zero(t, cell.LossLines[0].Sell)
 }
 
-// An upstream group ratio of 0 (a free upstream group) costs nothing: no measured loss and no
-// floor from that channel, while the configured-cost verdict still reports r > g.
+// An upstream group ratio of 0 (a free upstream group) costs nothing: no measured loss,
+// while the configured-cost verdict still reports r > g.
 func TestPriceMonitorAuditFreeUpstreamGroup(t *testing.T) {
 	headers := []PriceMonitorSourceHeader{
 		{Key: priceMonitorPlatformKey, Type: priceMonitorPlatformKey},
 		{Key: "channel-a", Type: priceSourceChannel},
 	}
 	items := []PriceMonitorMatrixItem{{Model: "m", Prices: map[string]PriceMonitorPriceCell{
-		priceMonitorPlatformKey: {Mode: priceMonitorModeToken, Input: floatPointer(10), optionFields: map[string]float64{"model_ratio": 5}},
+		priceMonitorPlatformKey: {Mode: priceMonitorModeToken, Input: floatPointer(10)},
 		"channel-a":             {Mode: priceMonitorModeToken, Input: floatPointer(20), Different: true, InputDifferent: true},
 	}}}
 	contexts := map[string]priceMonitorLossContext{"channel-a": {ChannelId: 1, SellFactor: 1, Configured: 1.2, Valid: true, UpstreamRatio: floatPointer(0)}}
 	applyPriceMonitorLossVerdicts(headers, items, contexts)
-	applyPriceMonitorRepairFloors(headers, items, contexts)
 
 	cell := items[0].Prices["channel-a"]
 	assert.Equal(t, []string{priceMonitorLossKindConfigured}, cell.LossKinds)
 	require.NotNil(t, cell.MeasuredFactor)
 	assert.Zero(t, *cell.MeasuredFactor)
 	assert.Empty(t, cell.LossLines, "no line may claim a measured loss for a free upstream group")
-	require.NotNil(t, items[0].RepairFloor)
-	assert.Empty(t, items[0].RepairFloor.Fields, "a free upstream group sets no break-even floor")
-	assert.InDelta(t, 20, items[0].RepairFloor.Highest["model_ratio"], 1e-9, "the raw quote is still shown as a reference")
-	assert.InDelta(t, 5, items[0].RepairFloor.Current["model_ratio"], 1e-9)
 }
 
-// Per-request pricing: the measured factor and the floor both use the per-request price and the
-// channel's own sell factor.
+// Per-request pricing: the measured loss uses the per-request price and each
+// channel's own sell factor and upstream ratio.
 func TestPriceMonitorAuditPerRequestLossAndFloor(t *testing.T) {
 	headers := priceMonitorLossHeaders()
 	items := []PriceMonitorMatrixItem{{Model: "img", Prices: map[string]PriceMonitorPriceCell{
-		priceMonitorPlatformKey: {Mode: priceMonitorModeRequest, Price: floatPointer(0.04), optionFields: map[string]float64{"model_price": 0.04}},
+		priceMonitorPlatformKey: {Mode: priceMonitorModeRequest, Price: floatPointer(0.04)},
 		"channel-a":             {Mode: priceMonitorModeRequest, Price: floatPointer(0.03), Different: true, PriceDifferent: true},
 		"channel-b":             {Mode: priceMonitorModeRequest, Price: floatPointer(0.05), Different: true, PriceDifferent: true},
 	}}}
@@ -158,7 +149,6 @@ func TestPriceMonitorAuditPerRequestLossAndFloor(t *testing.T) {
 		"channel-b": {ChannelId: 2, SellFactor: 1, Configured: 0.1, Valid: true, UpstreamRatio: floatPointer(0.5)},
 	}
 	applyPriceMonitorLossVerdicts(headers, items, contexts)
-	applyPriceMonitorRepairFloors(headers, items, contexts)
 
 	a := items[0].Prices["channel-a"]
 	assert.Equal(t, []string{priceMonitorLossKindMeasured}, a.LossKinds, "0.03 cost vs 0.04 × 0.5 = 0.02 sold")
@@ -167,13 +157,6 @@ func TestPriceMonitorAuditPerRequestLossAndFloor(t *testing.T) {
 	assert.InDelta(t, 0.03, a.LossLines[0].Cost, 1e-12)
 	assert.InDelta(t, 0.02, a.LossLines[0].Sell, 1e-12)
 	assert.Empty(t, items[0].Prices["channel-b"].LossKinds, "0.05 × 0.5 = 0.025 cost vs 0.04 sold")
-
-	floor := items[0].RepairFloor
-	require.NotNil(t, floor)
-	assert.InDelta(t, 0.06, floor.Fields["model_price"], 1e-12, "max(0.03/0.5, 0.05×0.5/1)")
-	assert.Equal(t, "channel-a", floor.Binding["model_price"])
-	assert.InDelta(t, 0.05, floor.Highest["model_price"], 1e-12)
-	assert.InDelta(t, 0.03, floor.Lowest["model_price"], 1e-12)
 }
 
 // buildPriceMonitorLossContexts: the sell factor comes from the channel's own groups; a channel
@@ -519,7 +502,7 @@ func TestPriceMonitorAuditRunPriceMonitorGuards(t *testing.T) {
 }
 
 func TestPriceMonitorAuditPublicQueryPassword(t *testing.T) {
-	snapshot := applyPriceSnapshotWithFloor("gpt-4o", completionFloor(3, 6))
+	snapshot := applyPriceTestSnapshot("gpt-4o")
 	snapshot.SourceHeaders[1].ChannelId = 11
 	snapshot.AccessPassword = "share123"
 	snapshot.PasswordExpireAt = time.Now().Add(time.Hour).Unix()
@@ -546,7 +529,6 @@ func TestPriceMonitorAuditPublicQueryPassword(t *testing.T) {
 	assert.NotContains(t, string(out.Data), "channel_id")
 	stored := getPriceMonitorStore().Get()
 	assert.Equal(t, 11, stored.SourceHeaders[1].ChannelId, "stripping the public copy must not touch the stored snapshot")
-	assert.NotNil(t, stored.MatrixItems[0].RepairFloor)
 
 	expired := snapshot
 	expired.PasswordExpireAt = time.Now().Add(-time.Second).Unix()

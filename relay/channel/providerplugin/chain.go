@@ -298,7 +298,12 @@ func (a *Adaptor) openWebSocket(c *gin.Context, info *relaycommon.RelayInfo, con
 			return nil, types.NewError(fmt.Errorf("upstream WebSocket write failed: %w", err), types.ErrorCodeDoRequestFailed)
 		}
 	}
-	return converter.respond(c, http.Header{})
+	resp, err := converter.respond(c, http.Header{})
+	if err == nil && resp != nil {
+		info.StreamSession.ObserveTransport(resp, nil)
+		info.StreamSession.ObserveHTTP(resp)
+	}
+	return resp, err
 }
 
 // dialWebSocket opens the upstream session of request.

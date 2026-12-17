@@ -242,6 +242,23 @@ func TestChannelStreamValidationPatch(t *testing.T) {
 		require.NoError(t, channel.PreserveStreamValidationSetting(old))
 		require.Equal(t, tc.want, channel.GetSetting().ClaudeStreamValidation)
 	}
+
+	// Empty stream_protocol_validation + claude_stream_validation: null cleans legacy key;
+	// non-nil stream_protocol_validation + claude_stream_validation: null returns conflict;
+	// invalid legacy type returns unmarshal error.
+	noProtocolOld := &Channel{Setting: common.GetPointer(`{"proxy":"old"}`)}
+	legacyNull := `{"claude_stream_validation":null,"custom":1}`
+	chClean := &Channel{Setting: &legacyNull}
+	require.NoError(t, chClean.PreserveStreamValidationSetting(noProtocolOld))
+	require.NotNil(t, chClean.Setting)
+	require.JSONEq(t, `{"custom":1}`, *chClean.Setting)
+
+	protocolOld := &Channel{Setting: common.GetPointer(`{"stream_protocol_validation":true}`)}
+	chConflict := &Channel{Setting: common.GetPointer(`{"claude_stream_validation":null}`)}
+	require.ErrorIs(t, chConflict.PreserveStreamValidationSetting(protocolOld), ErrLegacyStreamValidationConflict)
+
+	chBadLegacy := &Channel{Setting: common.GetPointer(`{"claude_stream_validation":"bad"}`)}
+	require.Error(t, chBadLegacy.PreserveStreamValidationSetting(noProtocolOld))
 }
 
 func TestUserStreamValidationPersistence(t *testing.T) {

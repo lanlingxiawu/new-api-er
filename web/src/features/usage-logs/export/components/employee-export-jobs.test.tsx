@@ -143,6 +143,37 @@ it('continues past an empty filtered page and respects operation capabilities', 
   client.clear()
 })
 
+it('labels quota data in the shared export history', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  mocks.request.mockResolvedValue({
+    jobs: [
+      {
+        job_id: 'quota-task',
+        username: 'Employee',
+        source: 'employee',
+        data_source: 'quota',
+        employee_scope: { template_name: 'Hourly quota', template_key: '8' },
+        created_at: 100,
+        status: 'ready',
+        row_count: 1,
+        format: 'csv_gz',
+        filters: { start_timestamp: 90, end_timestamp: 100 },
+        can_download: true,
+      },
+    ],
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <EmployeeExportJobs />
+    </QueryClientProvider>
+  )
+  expect(await screen.findByText('Quota Data')).toBeVisible()
+  expect(screen.getByText('Template')).toBeVisible()
+  client.clear()
+})
+
 it('requires confirmation before deleting a customer export', async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },

@@ -489,6 +489,7 @@ func SetApiRouter(router *gin.Engine) {
 		selfSecurityAudit := apiRouter.Group("/audit/self/security", middleware.DisableCache(), middleware.UserAuth())
 		selfSecurityAudit.GET("/alerts", controller.GetSelfSecurityAlerts)
 		selfSecurityAudit.GET("/alerts/:id", controller.GetSelfSecurityAlert)
+		selfSecurityAudit.GET("/unread-count", controller.GetSelfSecurityUnreadCount)
 		auditExport := apiRouter.Group("/audit/export/jobs", middleware.DisableCache(), middleware.AdminAuth(), middleware.RequirePermission(authz.AuditExport), controller.AuditExportScope(false))
 		handlePermissionRoute(auditExport, http.MethodPost, "", authz.AuditRead, controller.CreateAuditLogExportJob)
 		handlePermissionRoute(auditExport, http.MethodGet, "", authz.AuditRead, controller.GetLogExportJobs)

@@ -481,6 +481,30 @@ func TestHistoricalEvidenceDeduplicatesBeforeAccountViewLimits(t *testing.T) {
 	}
 }
 
+func TestSessionReuseAlertRequiresSecondStoredEvent(t *testing.T) {
+	db := newWorkerTestDB(t)
+	state, err := model.ClaimAuditSecurity(t.Context(), db, "session-reuse-threshold")
+	require.NoError(t, err)
+	cfg := operation_setting.DefaultAuditSecuritySetting()
+	now := time.Now().Unix()
+	first := compromiseEvent("reuse-first", 946156, now, "192.0.2.10", "auth.session_refresh_reuse")
+	require.NoError(t, Apply(t.Context(), db, state, []model.SecurityEvent{first}, state, cfg))
+
+	var alertCount int64
+	require.NoError(t, db.Model(&model.SecurityAlert{}).Where("rule = ? AND actor_id = ?", "session_reuse", first.ActorID).Count(&alertCount).Error)
+	require.Zero(t, alertCount, "a single reuse event must remain an unalerted receipt")
+	require.NoError(t, Apply(t.Context(), db, state, []model.SecurityEvent{first}, state, cfg))
+	require.NoError(t, db.Model(&model.SecurityAlert{}).Where("rule = ? AND actor_id = ?", "session_reuse", first.ActorID).Count(&alertCount).Error)
+	require.Zero(t, alertCount, "reprocessing the first event must not manufacture a second hit")
+
+	second := compromiseEvent("reuse-second", first.ActorID, now+1, "192.0.2.11", "auth.session_refresh_reuse")
+	require.NoError(t, Apply(t.Context(), db, state, []model.SecurityEvent{second}, state, cfg))
+	var alert model.SecurityAlert
+	require.NoError(t, db.Where("rule = ? AND actor_id = ?", "session_reuse", first.ActorID).Take(&alert).Error)
+	require.Equal(t, 2, alert.MatchedCount)
+	require.EqualValues(t, 1, alert.Occurrences)
+}
+
 func TestSourceFindingsRetainObservedBaselineTimes(t *testing.T) {
 	for _, action := range []string{"login", "token.create"} {
 		t.Run(action, func(t *testing.T) {

@@ -73,6 +73,31 @@ describe('audit export contract', () => {
     })
   })
 
+  it('trims editable text filters and preserves an explicit false result', () => {
+    expect(
+      auditExportSnapshot(
+        {
+          p: 1,
+          page_size: 20,
+          success: 'false',
+          ip: '  192.0.2.8  ',
+          username: '  alice  ',
+          request_id: '  request-id  ',
+          token_ref: `  ${'a'.repeat(64)}  `,
+          exclude_token_ref: `  ${'b'.repeat(64)}  `,
+        },
+        'all'
+      )
+    ).toMatchObject({
+      success: false,
+      ip: '192.0.2.8',
+      username: 'alice',
+      request_id: 'request-id',
+      token_ref: 'a'.repeat(64),
+      exclude_token_ref: 'b'.repeat(64),
+    })
+  })
+
   it('never drops a risk constraint to create a broader export', () => {
     expect(() =>
       auditExportSnapshot({ p: 1, page_size: 20, ip_risk: 'high' }, 'self')

@@ -56,8 +56,11 @@ func UpdateCreatedChannelsWithChanges(ctx context.Context, userID int, ids []int
 		now := common.GetTimestamp()
 		for _, channel := range channels {
 			before[channel.Id] = channel
-			pending := make(map[string]any, len(updates)+4)
+			pending := make(map[string]any, len(updates)+5)
 			maps.Copy(pending, updates)
+			if _, ok := updates["status"]; ok {
+				pending["cost_monitor_disabled_at"] = 0
+			}
 			if status, ok := updates["status"].(int); ok && status == common.ChannelStatusEnabled && channel.Status != status && channel.DailyLimitRecoverMinutes > 0 {
 				pending["daily_limit_period_start"] = now
 			}

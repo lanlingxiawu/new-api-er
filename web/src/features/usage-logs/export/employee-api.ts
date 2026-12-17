@@ -11,6 +11,8 @@ import type {
 export const EMPLOYEE_EXPORT_BASE = '/api/user/employee/export'
 export const EMPLOYEE_TEMPLATE_BASE = '/api/admin/employee-export/templates'
 
+export type EmployeeExportDataSource = 'usage' | 'quota'
+
 export interface EmployeeExportTemplate {
   id: number
   /** What employees submit: a builtin ID ("builtin:...") or the custom row ID. */
@@ -19,6 +21,7 @@ export interface EmployeeExportTemplate {
   builtin: boolean
   name: string
   enabled: boolean
+  data_source: EmployeeExportDataSource
   version: number
   columns: string[]
   format: ExportFormat
@@ -43,12 +46,16 @@ export interface EmployeeExportCatalog {
   columns: ExportColumn[]
   default_columns: string[]
   max_columns: number
+  summary_dimensions?: SummaryDimension[]
 }
 
-export function getEmployeeExportColumns() {
+export function getEmployeeExportColumns(
+  dataSource: EmployeeExportDataSource = 'usage'
+) {
+  const query = dataSource === 'usage' ? '' : `?data_source=${dataSource}`
   return exportRequest<EmployeeExportCatalog>(
     'get',
-    '/api/admin/employee-export/columns'
+    `/api/admin/employee-export/columns${query}`
   )
 }
 
@@ -77,7 +84,9 @@ export async function exportRequest<T>(
   return response.data.data
 }
 
-export async function getEmployeeTemplates(): Promise<{
+export async function getEmployeeTemplates(
+  dataSource: EmployeeExportDataSource = 'usage'
+): Promise<{
   builtin: EmployeeExportTemplate[]
   custom: EmployeeExportTemplate[]
 }> {
@@ -89,7 +98,10 @@ export async function getEmployeeTemplates(): Promise<{
       items: EmployeeExportTemplate[]
       builtin: EmployeeExportTemplate[]
       next_cursor: number
-    }>('get', `${EMPLOYEE_TEMPLATE_BASE}?cursor=${cursor}`)
+    }>(
+      'get',
+      `${EMPLOYEE_TEMPLATE_BASE}?cursor=${cursor}&data_source=${dataSource}`
+    )
     custom.push(...page.items)
     builtin = page.builtin
     cursor = page.next_cursor

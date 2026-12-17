@@ -180,17 +180,22 @@ export function EmployeeExportJobs() {
         <div key={job.job_id} className='space-y-3 rounded-md border p-3'>
           <div className='flex flex-wrap items-start justify-between gap-2'>
             <div className='min-w-0'>
-              <p className='truncate text-sm font-medium'>
-                {job.employee_scope
-                  ? employeeTemplateName(
-                      {
-                        name: job.employee_scope.template_name,
-                        key: job.employee_scope.template_key,
-                      },
-                      t
-                    )
-                  : t(EXPORT_SOURCE_LABELS[job.source ?? 'self'])}
-              </p>
+              <div className='flex flex-wrap items-center gap-2'>
+                <p className='truncate text-sm font-medium'>
+                  {job.employee_scope
+                    ? employeeTemplateName(
+                        {
+                          name: job.employee_scope.template_name,
+                          key: job.employee_scope.template_key,
+                        },
+                        t
+                      )
+                    : t(EXPORT_SOURCE_LABELS[job.source ?? 'self'])}
+                </p>
+                <Badge variant='outline'>
+                  {t(job.data_source === 'quota' ? 'Quota Data' : 'Usage Logs')}
+                </Badge>
+              </div>
               <p className='text-muted-foreground text-xs'>
                 {new Date(job.created_at * 1000).toLocaleString()}
                 {' · '}

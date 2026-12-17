@@ -52,7 +52,8 @@ func TestRealtimeEstimatedOutputSelection(t *testing.T) {
 						info.StreamSession.EndRead(io.EOF)
 					}
 					a := newRealtimeStreamAccounting()
-					require.NoError(t, a.finishRound(c, info, local))
+					_, _, err := a.finishRound(c, info, local)
+					require.NoError(t, err)
 					if mode == "confirmed-zero" {
 						require.Zero(t, a.usage.InputTokens)
 						require.Equal(t, 2+audio, a.usage.OutputTokens)
@@ -85,7 +86,8 @@ func TestRealtimeDisconnectIncludesUnwrittenAudio(t *testing.T) {
 	a := newRealtimeStreamAccounting()
 	local := &dto.RealtimeUsage{InputTokens: 10}
 	local.InputTokenDetails.TextTokens = 10
-	require.NoError(t, a.finishRound(c, info, local))
+	_, _, err := a.finishRound(c, info, local)
+	require.NoError(t, err)
 	require.Equal(t, "estimated", info.StreamResult.UsageSource)
 	require.Equal(t, 8, a.usage.OutputTokenDetails.AudioTokens)
 	require.Equal(t, 18, a.usage.TotalTokens)

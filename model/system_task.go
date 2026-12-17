@@ -19,16 +19,17 @@ const (
 	SystemTaskStatusSucceeded SystemTaskStatus = "succeeded"
 	SystemTaskStatusFailed    SystemTaskStatus = "failed"
 
-	SystemTaskTypeLogCleanup      = "log_cleanup"
-	SystemTaskTypeChannelTest     = "channel_test"
-	SystemTaskTypeModelUpdate     = "model_update"
-	SystemTaskTypeVeridrop        = "veridrop_detection"
-	SystemTaskTypeVeridropSingle  = "veridrop_detection_single"
-	SystemTaskTypeVeridropCleanup = "veridrop_detection_cleanup"
-	SystemTaskTypeMidjourneyPoll  = "midjourney_poll"
-	SystemTaskTypeAsyncTaskPoll   = "async_task_poll"
-	SystemTaskTypeChannelBalance  = "channel_balance"
-	SystemTaskTypeCleanup         = "system_task_cleanup"
+	SystemTaskTypeLogCleanup         = "log_cleanup"
+	SystemTaskTypeChannelTest        = "channel_test"
+	SystemTaskTypeModelUpdate        = "model_update"
+	SystemTaskTypeVeridrop           = "veridrop_detection"
+	SystemTaskTypeVeridropSingle     = "veridrop_detection_single"
+	SystemTaskTypeVeridropCleanup    = "veridrop_detection_cleanup"
+	SystemTaskTypeMidjourneyPoll     = "midjourney_poll"
+	SystemTaskTypeAsyncTaskPoll      = "async_task_poll"
+	SystemTaskTypeChannelBalance     = "channel_balance"
+	SystemTaskTypeChannelCostMonitor = "channel_cost_monitor"
+	SystemTaskTypeCleanup            = "system_task_cleanup"
 
 	systemTaskCleanupBatchSize = 500
 )

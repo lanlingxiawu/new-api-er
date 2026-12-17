@@ -70,7 +70,7 @@ func newCredentialCleanupFixtureForRole(t *testing.T, apiKeys, accessTokens, ban
 	raw, err = common.Marshal(facts)
 	require.NoError(t, err)
 	event.Facts = string(raw)
-	require.NoError(t, Apply(context.Background(), db, state, []model.SecurityEvent{event}, state, operation_setting.GetAuditSecuritySetting()))
+	require.NoError(t, Apply(context.Background(), db, state, []model.SecurityEvent{priorSessionReuseEvent(event), event}, state, operation_setting.GetAuditSecuritySetting()))
 	var actions []model.SecurityAction
 	require.NoError(t, db.Where("target_user_id = ?", 901).Order("id").Find(&actions).Error)
 	return db, actions

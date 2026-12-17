@@ -634,3 +634,228 @@ it('drops conditions removed by a refreshed template before retrying an error ex
   expect(attempts[1][2].filters).toEqual({})
   client.clear()
 })
+
+it('creates a customer-scoped quota export without log type or estimate', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const user = userEvent.setup()
+  const usageResponse = request.getMockImplementation()
+  request.mockImplementation(
+    async (method: string, url: string, data?: unknown) => {
+      if (url.endsWith('/capabilities?data_source=quota')) {
+        return {
+          enabled: true,
+          max_range_sec: 86400 * 31,
+          max_customers: 20,
+          columns: [{ key: 'model_name', label: 'Model' }],
+          templates: [
+            {
+              key: 'quota-template',
+              name: 'Hourly quota',
+              data_source: 'quota',
+              mode: 'detail',
+              summary_dims: [],
+              columns: ['username', 'model_name'],
+              allowed_filters: ['model_name', 'channel_id'],
+            },
+          ],
+        }
+      }
+      if (url.includes('/options?') && url.includes('data_source=quota')) {
+        return {
+          items: [{ value: 'quota-model', label: 'quota-model' }],
+          next_cursor: '',
+        }
+      }
+      return usageResponse?.(method, url, data)
+    }
+  )
+  render(
+    <QueryClientProvider client={client}>
+      <EmployeeCustomerExport prefill={{ customerId: 42, logType: '5' }} />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Export customer data' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Quota Data' }))
+  expect(await screen.findByRole('combobox', { name: 'Template' })).toHaveValue(
+    'Hourly quota'
+  )
+  expect(
+    screen.queryByRole('combobox', { name: 'Type' })
+  ).not.toBeInTheDocument()
+  expect(screen.queryByText('Troubleshooting filters')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('combobox', { name: 'Model' }))
+  await user.click(await screen.findByRole('option', { name: 'quota-model' }))
+  const channel = screen.getByRole('textbox', { name: 'Channel ID' })
+  expect(channel).toHaveAttribute('inputmode', 'numeric')
+  await user.type(channel, '7')
+  expect(screen.queryByRole('option', { name: /7/ })).not.toBeInTheDocument()
+  await waitFor(() =>
+    expect(
+      request.mock.calls.some(
+        (call) =>
+          call[1].includes('/options?') &&
+          call[1].includes('data_source=quota') &&
+          !call[1].includes('type=')
+      )
+    ).toBe(true)
+  )
+  expect(
+    request.mock.calls.some(
+      (call) =>
+        call[1].endsWith('/estimate') && call[2]?.data_source === 'quota'
+    )
+  ).toBe(false)
+  await user.click(screen.getByRole('button', { name: 'Start Export' }))
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      'post',
+      '/api/user/employee/export/jobs',
+      expect.objectContaining({
+        data_source: 'quota',
+        template_id: 'quota-template',
+        customer_ids: [42],
+        filters: { model_name: 'quota-model', channel_id: 7 },
+      })
+    )
+  )
+  expect(
+    request.mock.calls.some(
+      (call) =>
+        call[1].includes('/options?') && call[1].includes('field=channel_id')
+    )
+  ).toBe(false)
+  const created = [...request.mock.calls]
+    .reverse()
+    .find(
+      (call) =>
+        call[0] === 'post' && call[1] === '/api/user/employee/export/jobs'
+    )?.[2]
+  expect(created).not.toHaveProperty('type')
+  client.clear()
+})
+
+it('omits a cleared quota channel ID and rejects a non-integer ID', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const user = userEvent.setup()
+  const usageResponse = request.getMockImplementation()
+  request.mockImplementation(
+    async (method: string, url: string, data?: unknown) => {
+      if (url.endsWith('/capabilities?data_source=quota')) {
+        return {
+          enabled: true,
+          max_range_sec: 86400 * 31,
+          max_customers: 20,
+          columns: [],
+          templates: [
+            {
+              key: 'quota-template',
+              name: 'Hourly quota',
+              data_source: 'quota',
+              mode: 'detail',
+              summary_dims: [],
+              columns: ['username'],
+              allowed_filters: ['channel_id'],
+            },
+          ],
+        }
+      }
+      return usageResponse?.(method, url, data)
+    }
+  )
+  render(
+    <QueryClientProvider client={client}>
+      <EmployeeCustomerExport prefill={{ customerId: 42 }} />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Export customer data' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Quota Data' }))
+  const channel = await screen.findByRole('textbox', { name: 'Channel ID' })
+  await user.type(channel, '1.5')
+  expect(screen.getByRole('button', { name: 'Start Export' })).toBeDisabled()
+  await user.clear(channel)
+  await user.type(channel, '7')
+  await user.clear(channel)
+  await user.click(screen.getByRole('button', { name: 'Start Export' }))
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      'post',
+      '/api/user/employee/export/jobs',
+      expect.objectContaining({
+        data_source: 'quota',
+        filters: {},
+      })
+    )
+  )
+  client.clear()
+})
+
+it('previews a quota summary template without accepting mode overrides', async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const user = userEvent.setup()
+  const usageResponse = request.getMockImplementation()
+  request.mockImplementation(
+    async (method: string, url: string, data?: unknown) => {
+      if (url.endsWith('/capabilities?data_source=quota')) {
+        return {
+          enabled: true,
+          max_range_sec: 86400 * 31,
+          max_customers: 20,
+          columns: [],
+          templates: [
+            {
+              key: 'quota-summary',
+              name: 'Quota summary',
+              data_source: 'quota',
+              mode: 'both',
+              summary_dims: ['date', 'channel_name'],
+              columns: ['username', 'quota'],
+              allowed_filters: [],
+            },
+          ],
+        }
+      }
+      return usageResponse?.(method, url, data)
+    }
+  )
+  render(
+    <QueryClientProvider client={client}>
+      <EmployeeCustomerExport prefill={{ customerId: 42 }} />
+    </QueryClientProvider>
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Export customer data' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Quota Data' }))
+  expect(await screen.findByText('Detail + summary')).toBeVisible()
+  expect(screen.getByText('CSV.GZ + XLSX')).toBeVisible()
+  expect(screen.getByText('Group by')).toBeVisible()
+  expect(screen.getByText('Date')).toBeVisible()
+  expect(screen.getByText('Channel')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Start Export' }))
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      'post',
+      '/api/user/employee/export/jobs',
+      expect.objectContaining({
+        data_source: 'quota',
+        template_id: 'quota-summary',
+      })
+    )
+  )
+  const created = request.mock.calls.find(
+    (call) => call[0] === 'post' && call[1] === '/api/user/employee/export/jobs'
+  )?.[2]
+  expect(created).not.toHaveProperty('mode')
+  expect(created).not.toHaveProperty('summary_dims')
+  client.clear()
+})

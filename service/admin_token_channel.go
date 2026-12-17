@@ -80,13 +80,13 @@ func ParseAdminChannelOperation(op AdminChannelOperation) (*AdminChannelAction, 
 		action.IDs = []int{id}
 		displayOnly := true
 		for key := range body {
-			if !slices.Contains([]string{"id", "name", "remark", "type", "key", "base_url", "openai_organization", "test_model", "other", "models", "group", "model_mapping", "status_code_mapping", "priority", "weight", "auto_ban", "tag", "setting", "settings", "param_override", "header_override", "cost_ratio", "daily_quota_limit", "daily_limit_auto_recover", "daily_limit_recover_minutes", "multi_key_mode", "key_mode"}, key) {
+			if !slices.Contains([]string{"id", "name", "remark", "type", "key", "base_url", "openai_organization", "test_model", "other", "models", "group", "model_mapping", "status_code_mapping", "priority", "weight", "auto_ban", "tag", "setting", "settings", "param_override", "header_override", "cost_ratio", "cost_revision", "daily_quota_limit", "daily_limit_auto_recover", "daily_limit_recover_minutes", "multi_key_mode", "key_mode"}, key) {
 				return nil, ErrVerificationContextInvalid
 			}
 			if !slices.Contains([]string{"id", "name", "remark"}, key) {
 				displayOnly = false
 			}
-			if !slices.Contains([]string{"id", "name", "remark", "models", "group", "model_mapping", "status_code_mapping", "priority", "weight", "auto_ban", "tag", "cost_ratio", "multi_key_mode", "test_model"}, key) {
+			if !slices.Contains([]string{"id", "name", "remark", "models", "group", "model_mapping", "status_code_mapping", "priority", "weight", "auto_ban", "tag", "cost_ratio", "cost_revision", "multi_key_mode", "test_model"}, key) {
 				action.Sensitive = true
 			}
 		}
@@ -253,7 +253,7 @@ func bindAdminChannelOperation(action *AdminChannelAction) (VerificationBinding,
 		for i := range channels {
 			channels[i].ChannelInfo.MultiKeyPollingIndex = 0
 		}
-		if err := model.DB.WithContext(ctx).Select("channel_id", "cost_ratio").Where("channel_id IN ?", action.IDs).Order("channel_id").Find(&costs).Error; err != nil {
+		if err := model.DB.WithContext(ctx).Select("channel_id", "cost_ratio", "revision").Where("channel_id IN ?", action.IDs).Order("channel_id").Find(&costs).Error; err != nil {
 			return VerificationBinding{}, err
 		}
 	}

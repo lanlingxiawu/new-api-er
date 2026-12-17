@@ -43,6 +43,10 @@ import { getExportJobs } from '../../export/api'
 import { ExportTaskList } from '../../export/components/export-task-list'
 import { AUDIT_ACTIVITY_VERSION, type AuditFilters } from '../api'
 import {
+  AuditAdvancedFilterFields,
+  AuditPrimaryFilterFields,
+} from '../components/audit-filter-fields'
+import {
   auditExportBase,
   auditExportSnapshot,
   createAuditExport,
@@ -54,6 +58,9 @@ type Props = {
   scope: 'all' | 'self'
   params: AuditFilters
   canQuery: boolean
+  accessOnly?: boolean
+  currentTokenRef?: string
+  initialTokenScope?: string
   onAccessDenied?: () => Promise<void>
 }
 
@@ -138,7 +145,28 @@ function AuditExportPanel(
   const [tab, setTab] = useState<string>(props.initialTab)
   const [denied, setDenied] = useState(false)
   const deniedHandled = useRef(false)
-  const [filters, setFilters] = useState(props.snapshot)
+  const [filters, setFilters] = useState<AuditFilters>(() => {
+    let success: string | undefined
+    if (props.snapshot.success !== undefined) {
+      success = props.snapshot.success ? 'true' : 'false'
+    }
+    return { ...props.snapshot, success, p: 1, page_size: 20 }
+  })
+  const [tokenScope, setTokenScope] = useState(() => {
+    if (props.initialTokenScope) return props.initialTokenScope
+    if (props.snapshot.token_ref) return 'current'
+    if (props.snapshot.exclude_token_ref) return 'historical'
+    return 'all'
+  })
+  const exportFilters = props.accessOnly
+    ? {
+        ...filters,
+        category: 'access_token',
+        token_ref: tokenScope === 'current' ? props.currentTokenRef : undefined,
+        exclude_token_ref:
+          tokenScope === 'historical' ? props.currentTokenRef : undefined,
+      }
+    : filters
   const [options, setOptions] = useState({
     header: true,
     csv_bom: true,
@@ -204,7 +232,12 @@ function AuditExportPanel(
     [queryClient, scope, user?.id]
   )
   const create = useMutation({
-    mutationFn: () => createAuditExport(props.scope, filters, options),
+    mutationFn: () =>
+      createAuditExport(
+        props.scope,
+        auditExportSnapshot(exportFilters, props.scope),
+        options
+      ),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: prefix })
       setTab('jobs')
@@ -225,16 +258,26 @@ function AuditExportPanel(
     end >= start &&
     maxRange !== undefined &&
     end - start <= maxRange
-  const riskAllowed =
-    !filters.ip_risk ||
-    (props.scope === 'all' &&
-      !!user &&
-      hasPermission(user, 'audit_security', 'read') &&
-      hasPermission(user, 'audit_security', 'export') &&
-      capability.data?.risk_export_enabled)
+  const canReadSecurity =
+    props.scope === 'all' &&
+    !props.accessOnly &&
+    !!user &&
+    hasPermission(user, 'audit_security', 'read')
+  const canExportRisk =
+    canReadSecurity &&
+    !!user &&
+    hasPermission(user, 'audit_security', 'export') &&
+    capability.data?.risk_export_enabled
+  const riskAllowed = !filters.ip_risk || canExportRisk
+  const tokenValid =
+    !props.accessOnly ||
+    tokenScope === 'all' ||
+    (props.currentTokenRef !== undefined &&
+      (tokenScope === 'historical' || !!props.currentTokenRef))
   const valid =
     validRange &&
     riskAllowed &&
+    tokenValid &&
     capability.data?.enabled &&
     !capability.isFetching &&
     !capability.error &&
@@ -315,15 +358,15 @@ function AuditExportPanel(
                 maxRangeSec={maxRange}
                 disabled={create.isPending}
                 onChange={(range) =>
-                  setFilters({
-                    ...filters,
+                  setFilters((previous) => ({
+                    ...previous,
                     start_timestamp: range.start
                       ? Math.floor(range.start.getTime() / 1000)
                       : undefined,
                     end_timestamp: range.end
                       ? Math.floor(range.end.getTime() / 1000)
                       : undefined,
-                  })
+                  }))
                 }
               />
             </Field>
@@ -336,9 +379,35 @@ function AuditExportPanel(
             )}
             <Field>
               <FieldLabel>{t('Export filters')}</FieldLabel>
-              <p className='text-muted-foreground text-sm break-words'>
-                {auditFilterSummary(props.snapshot, t, props.scope)}
-              </p>
+              <div className='grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3'>
+                <AuditPrimaryFilterFields
+                  filters={filters}
+                  applied={filters}
+                  onChange={(patch) =>
+                    setFilters((previous) => ({ ...previous, ...patch }))
+                  }
+                  scope={props.scope}
+                  viewerRole={user?.role ?? 0}
+                  accessOnly={props.accessOnly}
+                  tokenScope={tokenScope}
+                  currentTokenRef={props.currentTokenRef}
+                  onTokenScopeChange={setTokenScope}
+                  disabled={create.isPending}
+                />
+                <AuditAdvancedFilterFields
+                  filters={filters}
+                  applied={filters}
+                  canReadSecurity={canReadSecurity || !!filters.ip_risk}
+                  onChange={(patch) =>
+                    setFilters((previous) => ({ ...previous, ...patch }))
+                  }
+                  scope={props.scope}
+                  viewerRole={user?.role ?? 0}
+                  accessOnly={props.accessOnly}
+                  disabled={create.isPending}
+                  riskDisabled={!canExportRisk}
+                />
+              </div>
             </Field>
             <Collapsible className='space-y-4'>
               <CollapsibleTrigger

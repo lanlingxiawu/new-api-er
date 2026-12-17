@@ -54,7 +54,7 @@ func TestAdminChannelOperationRejectsInvalidTargets(t *testing.T) {
 }
 
 func TestAdminChannelProofBindsTargetsChangesAndRevocation(t *testing.T) {
-	require.NoError(t, model.DB.AutoMigrate(&model.ChannelCreator{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.UserAccessToken{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.ChannelCostConfig{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.ChannelCreator{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.UserAccessToken{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{}))
 	useTestSessionSecret(t)
 	oldMaster := common.IsMasterNode
 	common.IsMasterNode = true

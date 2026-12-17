@@ -293,6 +293,17 @@ func CacheUpdateChannelDailyLimitMarks(id int, disabledAt int64, disabledDate in
 	}
 }
 
+func CacheUpdateChannelCostMonitorMark(id int, disabledAt int64) {
+	if !common.MemoryCacheEnabled {
+		return
+	}
+	channelSyncLock.Lock()
+	defer channelSyncLock.Unlock()
+	if channel, ok := channelsIDM[id]; ok {
+		channel.CostMonitorDisabledAt = disabledAt
+	}
+}
+
 func CacheUpdateChannelStatus(id int, status int) {
 	if !common.MemoryCacheEnabled {
 		return

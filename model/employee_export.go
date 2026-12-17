@@ -20,11 +20,22 @@ var ErrEmployeeExportNoCustomers = errors.New("employee has no customers to expo
 var ErrEmployeeExportTooManyCustomers = errors.New("too many customers in one employee export")
 var ErrEmployeeExportNameTaken = errors.New("employee export template name taken")
 
+func NormalizeEmployeeExportDataSource(source string) (string, error) {
+	if source == "" {
+		return LogExportDataUsage, nil
+	}
+	if !slices.Contains([]string{LogExportDataUsage, LogExportDataQuota}, source) {
+		return "", ErrEmployeeExportInvalid
+	}
+	return source, nil
+}
+
 // These tables are only used by dashboard/export workers, never by relay.
 type EmployeeExportTemplate struct {
 	Id             int              `json:"id" gorm:"primaryKey"`
 	Name           string           `json:"name" gorm:"size:64;uniqueIndex"`
 	Enabled        bool             `json:"enabled"`
+	DataSource     string           `json:"data_source" gorm:"-"`
 	Version        int              `json:"version"`
 	Definition     string           `json:"-" gorm:"type:text"`
 	CreatedBy      int              `json:"created_by"`
@@ -58,6 +69,34 @@ var employeeBuiltinTemplateIDs = []string{
 }
 
 var employeeExportFilters = []string{"model_name", "token_name", "group", "anomaly_only", "anomaly_kinds", "charged", "quota_min", "completion_tokens_min", "completion_tokens_max", "use_time_min", "min_retry_count"}
+var employeeQuotaExportFilters = []string{"model_name", "use_group", "channel_id"}
+
+var employeeQuotaExportColumns = []LogExportColumn{
+	{Key: "id", Label: "ID", Group: LogExportGroupBasic},
+	{Key: "user_id", Label: "User ID", Group: LogExportGroupBasic},
+	{Key: "username", Label: "Username", Group: LogExportGroupBasic, Audience: LogExportAudienceCustomer},
+	{Key: "model_name", Label: "Model", Group: LogExportGroupBasic},
+	{Key: "hour", Label: "Hour", Group: LogExportGroupBasic},
+	{Key: "created_at", Label: "Created At", Group: LogExportGroupBasic},
+	{Key: "use_group", Label: "Group", Group: LogExportGroupBasic},
+	{Key: "channel_id", Label: "Channel ID", Group: LogExportGroupAdmin},
+	{Key: "channel_name", Label: "Channel Name", Group: LogExportGroupAdmin},
+	{Key: "token_id", Label: "Token ID", Group: LogExportGroupAdmin},
+	{Key: "token_name", Label: "Token Name", Group: LogExportGroupAdmin},
+	{Key: "count", Label: "Request Count", Group: LogExportGroupBasic},
+	{Key: "quota", Label: "Consumed Quota (USD)", Group: LogExportGroupBilling},
+	{Key: "token_used", Label: "Tokens Used", Group: LogExportGroupTokens},
+	{Key: "cache_read_tokens", Label: "Cache Read Tokens", Group: LogExportGroupTokens},
+	{Key: "cache_creation_tokens", Label: "Cache Creation Tokens", Group: LogExportGroupTokens},
+}
+
+func EmployeeQuotaExportColumns() []LogExportColumn {
+	return slices.Clone(employeeQuotaExportColumns)
+}
+
+func DefaultEmployeeQuotaExportColumns() []string {
+	return []string{"username", "user_id", "hour", "model_name", "use_group", "count", "quota", "token_used", "cache_read_tokens", "cache_creation_tokens"}
+}
 
 // EmployeeBuiltinExportTemplates reuses the administrator column sets. Admin-only columns are
 // removed here so the preview matches the file, and the customer name is prepended where missing
@@ -79,7 +118,7 @@ func EmployeeBuiltinExportTemplates() []EmployeeExportTemplate {
 			}
 		}
 		out = append(out, EmployeeExportTemplate{
-			Key: id, Builtin: true, Name: builtin.Name, Enabled: true, Version: 1,
+			Key: id, Builtin: true, Name: builtin.Name, Enabled: true, DataSource: LogExportDataUsage, Version: 1,
 			// Compressed CSV; the BOM lets Excel open non-ASCII text directly.
 			Columns: columns, Format: LogExportFormatCSVGz, Mode: "detail", SummaryDims: []string{},
 			Options: LogExportOptions{Header: true, CSVBOM: true}, AllowedFilters: slices.Clone(employeeExportFilters),
@@ -88,10 +127,25 @@ func EmployeeBuiltinExportTemplates() []EmployeeExportTemplate {
 	return out
 }
 
-// LookupEmployeeExportTemplate resolves a builtin key or an enabled custom template ID.
+func EmployeeBuiltinExportTemplatesForSource(source string) []EmployeeExportTemplate {
+	if source == LogExportDataQuota {
+		return []EmployeeExportTemplate{}
+	}
+	return EmployeeBuiltinExportTemplates()
+}
+
+// LookupEmployeeExportTemplate resolves a usage template for backward-compatible callers.
 func LookupEmployeeExportTemplate(ctx context.Context, key string) (*EmployeeExportTemplate, error) {
+	return LookupEmployeeExportTemplateForSource(ctx, key, LogExportDataUsage)
+}
+
+func LookupEmployeeExportTemplateForSource(ctx context.Context, key, source string) (*EmployeeExportTemplate, error) {
+	source, err := NormalizeEmployeeExportDataSource(source)
+	if err != nil {
+		return nil, err
+	}
 	if strings.HasPrefix(key, "builtin:") {
-		for _, tpl := range EmployeeBuiltinExportTemplates() {
+		for _, tpl := range EmployeeBuiltinExportTemplatesForSource(source) {
 			if tpl.Key == key {
 				return &tpl, nil
 			}
@@ -110,16 +164,33 @@ func LookupEmployeeExportTemplate(ctx context.Context, key string) (*EmployeeExp
 	if err != nil {
 		return nil, err
 	}
+	if tpl.DataSource != source {
+		return nil, ErrEmployeeExportAccess
+	}
 	return &tpl, nil
 }
 
-// ListEmployeeExportTemplates returns builtin templates first, then enabled custom templates.
+// ListEmployeeExportTemplates returns usage templates for backward-compatible callers.
 func ListEmployeeExportTemplates(ctx context.Context) ([]EmployeeExportTemplate, error) {
-	custom := []EmployeeExportTemplate{}
-	if err := DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Limit(200).Find(&custom).Error; err != nil {
+	return ListEmployeeExportTemplatesForSource(ctx, LogExportDataUsage)
+}
+
+func ListEmployeeExportTemplatesForSource(ctx context.Context, source string) ([]EmployeeExportTemplate, error) {
+	source, err := NormalizeEmployeeExportDataSource(source)
+	if err != nil {
 		return nil, err
 	}
-	return append(EmployeeBuiltinExportTemplates(), custom...), nil
+	custom := []EmployeeExportTemplate{}
+	if err := DB.WithContext(ctx).Where("enabled = ?", true).Order("id").Find(&custom).Error; err != nil {
+		return nil, err
+	}
+	filtered := make([]EmployeeExportTemplate, 0, len(custom))
+	for _, tpl := range custom {
+		if tpl.DataSource == source {
+			filtered = append(filtered, tpl)
+		}
+	}
+	return append(EmployeeBuiltinExportTemplatesForSource(source), filtered...), nil
 }
 
 // EmployeeExportColumns is every column except admin-only ones (channel and upstream routing).
@@ -141,34 +212,80 @@ func EmployeeExportColumns() []LogExportColumn {
 }
 
 func (t *EmployeeExportTemplate) Validate() error {
+	source, err := NormalizeEmployeeExportDataSource(t.DataSource)
+	if err != nil {
+		return err
+	}
+	t.DataSource = source
 	t.Name = strings.TrimSpace(t.Name)
 	if t.Name == "" || len([]rune(t.Name)) > 64 || len(t.Columns) == 0 || len(t.Columns) > LogExportMaxColumns {
 		return ErrEmployeeExportInvalid
 	}
 	seen := map[string]bool{}
 	for _, key := range t.Columns {
-		col := logExportColumnMap[key]
-		if col == nil || col.AdminOnly || seen[key] {
+		if seen[key] {
+			return ErrEmployeeExportInvalid
+		}
+		if source == LogExportDataQuota {
+			if !slices.ContainsFunc(employeeQuotaExportColumns, func(column LogExportColumn) bool { return column.Key == key }) {
+				return ErrEmployeeExportInvalid
+			}
+		} else if col := logExportColumnMap[key]; col == nil || col.AdminOnly {
 			return ErrEmployeeExportInvalid
 		}
 		seen[key] = true
 	}
-	if !ValidLogExportFormat(t.Format) || !slices.Contains([]string{"detail", "summary", "both"}, t.Mode) {
-		return ErrEmployeeExportInvalid
-	}
-	if t.Mode != "detail" && len(t.SummaryDims) == 0 {
-		return ErrEmployeeExportInvalid
-	}
-	seen = map[string]bool{}
-	for _, dim := range t.SummaryDims {
-		if !slices.Contains([]string{"date", "username", "group", "model_name", "token_name"}, dim) || seen[dim] {
+	if source == LogExportDataQuota {
+		switch t.Mode {
+		case LogExportModeDetail:
+			if t.Format != LogExportFormatCSVGz || len(t.SummaryDims) != 0 {
+				return ErrEmployeeExportInvalid
+			}
+		case LogExportModeSummary:
+			if t.Format != LogExportFormatXlsx {
+				return ErrEmployeeExportInvalid
+			}
+		case LogExportModeBoth:
+			if t.Format != LogExportFormatCSVGz {
+				return ErrEmployeeExportInvalid
+			}
+		default:
 			return ErrEmployeeExportInvalid
 		}
-		seen[dim] = true
+		if t.Mode != LogExportModeDetail {
+			dims, err := NormalizeQuotaSummaryDimensions(t.SummaryDims)
+			if err != nil {
+				return ErrEmployeeExportInvalid
+			}
+			t.SummaryDims = dims
+			for _, dim := range dims {
+				if !quotaSummaryDimensionAvailable(dim, t.Columns) {
+					return ErrEmployeeExportInvalid
+				}
+			}
+		}
+	} else {
+		if !ValidLogExportFormat(t.Format) || !slices.Contains([]string{"detail", "summary", "both"}, t.Mode) {
+			return ErrEmployeeExportInvalid
+		}
+		if t.Mode != "detail" && len(t.SummaryDims) == 0 {
+			return ErrEmployeeExportInvalid
+		}
+		seen = map[string]bool{}
+		for _, dim := range t.SummaryDims {
+			if !slices.Contains([]string{"date", "username", "group", "model_name", "token_name"}, dim) || seen[dim] {
+				return ErrEmployeeExportInvalid
+			}
+			seen[dim] = true
+		}
 	}
 	seen = map[string]bool{}
+	allowedFilters := employeeExportFilters
+	if source == LogExportDataQuota {
+		allowedFilters = employeeQuotaExportFilters
+	}
 	for _, filter := range t.AllowedFilters {
-		if !slices.Contains(employeeExportFilters, filter) || seen[filter] {
+		if !slices.Contains(allowedFilters, filter) || seen[filter] {
 			return ErrEmployeeExportInvalid
 		}
 		seen[filter] = true
@@ -188,6 +305,11 @@ func (t *EmployeeExportTemplate) AfterFind(tx *gorm.DB) error {
 	}
 	t.Columns, t.Format, t.Mode = definition.Columns, definition.Format, definition.Mode
 	t.SummaryDims, t.Options, t.AllowedFilters = definition.SummaryDims, definition.Options, definition.AllowedFilters
+	source, err := NormalizeEmployeeExportDataSource(definition.DataSource)
+	if err != nil {
+		return err
+	}
+	t.DataSource = source
 	if t.SummaryDims == nil {
 		t.SummaryDims = []string{}
 	}
@@ -227,6 +349,13 @@ func SaveEmployeeExportTemplate(ctx context.Context, tpl *EmployeeExportTemplate
 		}
 		tpl.Key = strconv.Itoa(tpl.Id)
 		return nil
+	}
+	var existing EmployeeExportTemplate
+	if err := DB.WithContext(ctx).Select("id", "definition").First(&existing, tpl.Id).Error; err != nil {
+		return err
+	}
+	if existing.DataSource != tpl.DataSource {
+		return ErrEmployeeExportInvalid
 	}
 	result := DB.WithContext(ctx).Model(&EmployeeExportTemplate{}).
 		Where("id = ? AND version = ?", tpl.Id, tpl.Version).
@@ -312,7 +441,7 @@ func ValidateEmployeeExportJob(ctx context.Context, job *LogExportJob) error {
 		return err
 	}
 	// A disabled or deleted custom template stops running jobs and old download links.
-	if _, err := LookupEmployeeExportTemplate(ctx, job.EmployeeScope.TemplateKey); err != nil {
+	if _, err := LookupEmployeeExportTemplateForSource(ctx, job.EmployeeScope.TemplateKey, job.EffectiveDataSource()); err != nil {
 		return err
 	}
 	_, err := ResolveEmployeeExportCustomers(ctx, job.UserID, job.EmployeeScope.CustomerIDs, false)

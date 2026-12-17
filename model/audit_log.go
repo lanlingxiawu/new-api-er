@@ -415,10 +415,11 @@ func AuditLogCleanupTargetTimestamp() int64 {
 	return common.GetTimestamp() - int64(days)*24*60*60
 }
 
-// CountOldAuditLog 统计早于 targetTimestamp 的审计日志行数，走 created_at 索引。
+// CountOldAuditLog 统计早于 targetTimestamp、且不属于资金保留范围的审计日志行数。
 func CountOldAuditLog(ctx context.Context, db *gorm.DB, targetTimestamp int64) (int64, error) {
+	clause, args := OldAuditLogCleanupQuery(db.Dialector.Name(), targetTimestamp)
 	var total int64
-	if err := db.WithContext(ctx).Model(&AuditLog{}).Where("created_at < ?", targetTimestamp).Count(&total).Error; err != nil {
+	if err := db.WithContext(ctx).Model(&AuditLog{}).Where(clause, args...).Count(&total).Error; err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -445,9 +446,10 @@ func DeleteOldAuditLogBatch(ctx context.Context, db *gorm.DB, targetTimestamp in
 		if total == 0 {
 			return 0, nil
 		}
+		clause, args := OldAuditLogCleanupQuery(db.Dialector.Name(), targetTimestamp)
 		if err := db.WithContext(ctx).Exec(
-			"ALTER TABLE audit_logs DELETE WHERE created_at < ? SETTINGS mutations_sync = 1",
-			targetTimestamp,
+			"ALTER TABLE audit_logs DELETE WHERE "+clause+" SETTINGS mutations_sync = 1",
+			args...,
 		).Error; err != nil {
 			return 0, err
 		}
@@ -457,9 +459,10 @@ func DeleteOldAuditLogBatch(ctx context.Context, db *gorm.DB, targetTimestamp in
 	// 先取一批主键再按主键删：`DELETE ... LIMIT` 只有 MySQL 支持，
 	// PostgreSQL 下 GORM 会静默丢掉 LIMIT，一条语句删空整段区间并长时间
 	// 持有事务与连接——那正是这里要避免的（Rule 0 / Rule 2）。
+	clause, args := OldAuditLogCleanupQuery(db.Dialector.Name(), targetTimestamp)
 	var ids []int
 	if err := db.WithContext(ctx).Model(&AuditLog{}).
-		Where("created_at < ?", targetTimestamp).
+		Where(clause, args...).
 		Order("created_at, event_id").
 		Limit(limit).
 		Pluck("id", &ids).Error; err != nil {

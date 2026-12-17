@@ -123,7 +123,7 @@ func TestPriceMonitorViewUsesRequestLanguage(t *testing.T) {
 // The page tells a rejected password from other failures by comparing the API message with the
 // invalid-password text it was rendered with; both come from the same key in the same language.
 func TestPriceMonitorPagePasswordMessageMatchesQueryAPI(t *testing.T) {
-	snapshot := applyPriceSnapshotWithFloor("gpt-4o", completionFloor(3, 6))
+	snapshot := applyPriceTestSnapshot("gpt-4o")
 	snapshot.AccessPassword = "share123"
 	snapshot.PasswordExpireAt = time.Now().Add(time.Hour).Unix()
 	useApplyPriceEnv(t, snapshot)
@@ -143,6 +143,16 @@ func TestPriceMonitorPagePasswordMessageMatchesQueryAPI(t *testing.T) {
 	}
 	require.Contains(t, priceMonitorHTML, `failure.passwordRejected=body.message===T.invalid_password`)
 	require.Contains(t, priceMonitorHTML, `const passwordError=Boolean(error.passwordRejected)`)
+}
+
+func TestPriceMonitorPageHandlesScenarioOnlyWithoutRedDiffOrSameAsPlatform(t *testing.T) {
+	page := zhPriceMonitorPage(t)
+	require.Contains(t, page, `data-comparison="needs_review"`)
+	require.Contains(t, page, `const isScenarioOnly=price.comparison_status==='scenario_only'`)
+	require.Contains(t, page, `const tierDiff=!isScenarioOnly&&price.mode_different`)
+	require.Contains(t, page, `price.comparison_status?price.comparison_status==='equal':!price.different`)
+	require.Contains(t, page, `T.status_scenario_only`)
+	require.Contains(t, page, `T.status_partial`)
 }
 
 func mustMarshalString(t *testing.T, value string) string {

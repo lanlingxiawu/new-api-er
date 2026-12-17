@@ -106,6 +106,16 @@ export function auditActionLabel(
       return t('Start detection for selected channels')
     case 'channel.veridrop_detect_enabled':
       return t('Start detection for enabled channels')
+    case 'channel.cost_monitor.update':
+      return t('Cost monitoring settings saved')
+    case 'channel.cost_monitor.auto_cost':
+      return t('Cost updated automatically')
+    case 'channel.cost_monitor.trip':
+      return t('Channel disabled by cost monitoring')
+    case 'channel.cost_monitor.confirm':
+      return t('Confirm channel cost ratio')
+    case 'channel.cost_monitor.lock':
+      return t('Change channel cost lock')
     case 'user.delete':
       return t('Delete user')
     case 'user.manage':

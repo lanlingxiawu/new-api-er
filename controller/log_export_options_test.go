@@ -63,6 +63,7 @@ func TestExportChannelOptions(t *testing.T) {
 				{"literal case insensitive name", strings.ToUpper(special.Name), "", []model.LogExportFilterOption{{Value: strconv.Itoa(special.Id), Label: special.Name}}, ""},
 				{"wildcards are literal", prefix + "-A%", "", []model.LogExportFilterOption{}, ""},
 				{"historical ID", deletedID, "", []model.LogExportFilterOption{{Value: deletedID, Label: deletedID}}, ""},
+				{"zero ID", "0", "", []model.LogExportFilterOption{{Value: "0", Label: "0"}}, ""},
 				{"last page", prefix, strconv.Itoa(channels[49].Id), []model.LogExportFilterOption{{Value: strconv.Itoa(channels[50].Id), Label: channels[50].Name}, {Value: strconv.Itoa(special.Id), Label: special.Name}}, ""},
 				{"past last page", prefix, strconv.Itoa(special.Id), []model.LogExportFilterOption{}, ""},
 			} {

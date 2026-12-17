@@ -292,24 +292,34 @@ func queryCustomerAlertRecords(ctx context.Context, db *gorm.DB, customerIDs []i
 // Each identity lane walks its covering index independently. Filtering never
 // consumes the caller's page, and merging preserves the shared keyset cursor.
 func queryAccountAlertRecords(ctx context.Context, db *gorm.DB, accountIDs []int, start, end int64, position model.CustomerAuditPosition, selfView bool, view string) ([]model.SecurityAlert, error) {
+	return queryAccountAlertRecordsAt(ctx, db, accountIDs, start, end, position, selfView, view, "last_seen")
+}
+
+func queryAccountAlertRecordsAt(ctx context.Context, db *gorm.DB, accountIDs []int, start, end int64, position model.CustomerAuditPosition, selfView bool, view, timeColumn string) ([]model.SecurityAlert, error) {
 	items := []model.SecurityAlert{}
 	if len(accountIDs) == 0 {
 		return items, nil
+	}
+	timeValue := func(row model.SecurityAlert) int64 {
+		if timeColumn == "updated_at" {
+			return row.UpdatedAt
+		}
+		return row.LastSeen
 	}
 	db = db.WithContext(ctx)
 	for _, column := range []string{"actor_id", "target_user_id"} {
 		cursor := position
 		accepted := 0
 		for accepted <= model.CustomerAuditPageSize {
-			query := db.Model(&model.SecurityAlert{}).Select("id,last_seen").Where(column+" IN ? AND last_seen >= ? AND last_seen <= ? AND (purge_state = ? OR purge_state IS NULL)", accountIDs, start, end, "")
+			query := db.Model(&model.SecurityAlert{}).Select("id,"+timeColumn).Where(column+" IN ? AND "+timeColumn+" >= ? AND "+timeColumn+" <= ? AND (purge_state = ? OR purge_state IS NULL)", accountIDs, start, end, "")
 			if view == "handled" {
 				query = query.Where("status IN ?", []string{"resolved", "false_positive"})
 			}
 			if cursor.ID > 0 {
-				query = query.Where("last_seen < ? OR (last_seen = ? AND id < ?)", cursor.At, cursor.At, cursor.ID)
+				query = query.Where(timeColumn+" < ? OR ("+timeColumn+" = ? AND id < ?)", cursor.At, cursor.At, cursor.ID)
 			}
 			var candidates []model.SecurityAlert
-			if err := query.Order("last_seen DESC").Order("id DESC").Limit(model.CustomerAuditPageSize + 1).Find(&candidates).Error; err != nil {
+			if err := query.Order(timeColumn + " DESC").Order("id DESC").Limit(model.CustomerAuditPageSize + 1).Find(&candidates).Error; err != nil {
 				return nil, err
 			}
 			if len(candidates) == 0 {
@@ -320,7 +330,7 @@ func queryAccountAlertRecords(ctx context.Context, db *gorm.DB, accountIDs []int
 				ids[i] = row.ID
 			}
 			var rows []model.SecurityAlert
-			if err := db.Select(customerAlertColumns).Where("id IN ?", ids).Order("last_seen DESC").Order("id DESC").Find(&rows).Error; err != nil {
+			if err := db.Select(customerAlertColumns).Where("id IN ?", ids).Order(timeColumn + " DESC").Order("id DESC").Find(&rows).Error; err != nil {
 				return nil, err
 			}
 			for _, row := range rows {
@@ -328,7 +338,8 @@ func queryAccountAlertRecords(ctx context.Context, db *gorm.DB, accountIDs []int
 					continue
 				}
 				accountID := alertAccountID(row)
-				if !slices.Contains(accountIDs, accountID) || row.LastSeen < start || row.LastSeen > end || position.ID > 0 && (row.LastSeen > position.At || row.LastSeen == position.At && row.ID >= position.ID) {
+				rowTime := timeValue(row)
+				if !slices.Contains(accountIDs, accountID) || rowTime < start || rowTime > end || position.ID > 0 && (rowTime > position.At || rowTime == position.At && row.ID >= position.ID) {
 					continue
 				}
 				allowed, err := accountAlertAccessible(db, row, accountID, selfView)
@@ -347,12 +358,12 @@ func queryAccountAlertRecords(ctx context.Context, db *gorm.DB, accountIDs []int
 				break
 			}
 			last := candidates[len(candidates)-1]
-			endAt, endID := last.LastSeen, last.ID
+			endAt, endID := timeValue(last), last.ID
 			cursor.At, cursor.ID = endAt, endID
 		}
 	}
 	slices.SortFunc(items, func(a, b model.SecurityAlert) int {
-		if order := cmp.Compare(b.LastSeen, a.LastSeen); order != 0 {
+		if order := cmp.Compare(timeValue(b), timeValue(a)); order != 0 {
 			return order
 		}
 		return cmp.Compare(b.ID, a.ID)

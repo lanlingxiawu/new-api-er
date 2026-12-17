@@ -164,7 +164,7 @@ func (s *logExportScanner) runBatches(ctx context.Context, onBatch func(LogExpor
 				return context.DeadlineExceeded
 			}
 
-			if job.EmployeeScope != nil && time.Since(s.lastValidated) >= employeeExportRevalidateInterval {
+			if job.EmployeeScope != nil && s.reader == nil && time.Since(s.lastValidated) >= employeeExportRevalidateInterval {
 				if err := ValidateEmployeeExportJob(ctx, job); err != nil {
 					return err
 				}

@@ -20,7 +20,7 @@ import (
 
 func TestAdminTokenChannelHTTPRequiresCurrentGrantOwnershipAndProof(t *testing.T) {
 	user, _ := setupAccessTokenAudit(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ChannelCreator{}, &model.Ability{}, &model.ChannelCostConfig{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.ChannelCreator{}, &model.Ability{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{}))
 	require.NoError(t, authz.SetUserPermissionsInTx(model.DB, user.Id, authz.PermissionsMap{authz.ResourceAdminAccessToken: {authz.ActionUse: true, authz.ActionChannelsOwned: true}}))
 	raw, token := createScopedAccessToken(t, user.Id, common.GetTimestamp()+3600, "channel:read", "channel:write", "channel:operate")
 	require.NoError(t, model.DB.Create(&model.TwoFA{UserId: user.Id, Secret: "fixture-only", IsEnabled: true}).Error)

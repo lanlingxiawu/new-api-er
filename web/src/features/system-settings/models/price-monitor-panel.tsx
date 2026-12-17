@@ -60,6 +60,7 @@ import {
 } from '@/components/ui/combobox'
 import {
   Field,
+  FieldContent,
   FieldDescription,
   FieldError,
   FieldGroup,
@@ -421,6 +422,7 @@ function sourceStickyClass(
 
 type PriceMonitorForm = {
   enabled: boolean
+  channelCostMonitorEnabled: boolean
   intervalMinutes: number
   timeoutSeconds: number
   includeModelsDev: boolean
@@ -443,6 +445,7 @@ type PriceMonitorPanelProps = {
 
 const DEFAULT_FORM: PriceMonitorForm = {
   enabled: false,
+  channelCostMonitorEnabled: true,
   intervalMinutes: 360,
   timeoutSeconds: 10,
   includeModelsDev: false,
@@ -458,6 +461,9 @@ function priceMonitorFormFromConfig(
 ): PriceMonitorForm {
   return {
     enabled: config.enabled,
+    channelCostMonitorEnabled:
+      config.channel_cost_monitor_enabled ??
+      DEFAULT_FORM.channelCostMonitorEnabled,
     intervalMinutes: config.interval_minutes,
     timeoutSeconds: config.timeout_seconds,
     includeModelsDev: config.include_models_dev,
@@ -584,7 +590,8 @@ function lossLineLabel(
   }
   const name = labels[line.key] ?? laneLabel(line.key, t)
   const tier = line.tier === undefined ? undefined : tiers?.[line.tier]
-  return tier ? `${tierLabel(tier, t)} · ${name}` : name
+  const base = tier ? `${tierLabel(tier, t)} · ${name}` : name
+  return line.scenario ? `${base} (${line.scenario})` : base
 }
 
 function PriceCell({
@@ -641,7 +648,7 @@ function PriceCell({
           <p>{t('Upstream cost / our lowest price')}</p>
           {lossLines.map((line) => (
             <div
-              key={`${line.tier ?? ''}:${line.key}`}
+              key={`${line.tier ?? ''}:${line.key}:${line.scenario ?? ''}`}
               className='flex justify-between gap-2'
             >
               <span>{lossLineLabel(line, price?.tiers, t)}</span>
@@ -706,12 +713,13 @@ function PriceCellContent({
       </span>
     )
   }
+  const isScenarioOnly = price.comparison_status === 'scenario_only'
   const lanes = (price.lanes ?? []).map((lane) => (
     <PriceLine
       key={lane.key}
       label={laneLabel(lane.key, t)}
       value={lane.price}
-      different={lane.different}
+      different={!isScenarioOnly && lane.different}
     />
   ))
   if (price.mode === 'per_token') {
@@ -720,12 +728,12 @@ function PriceCellContent({
         <PriceLine
           label={t('Input')}
           value={price.input}
-          different={price.input_different}
+          different={!isScenarioOnly && price.input_different}
         />
         <PriceLine
           label={t('Output')}
           value={price.output}
-          different={price.output_different}
+          different={!isScenarioOnly && price.output_different}
           missingText={t('Input price only')}
         />
         {lanes}
@@ -737,20 +745,19 @@ function PriceCellContent({
       <PriceLine
         label={t('Fixed price')}
         value={price.price}
-        different={price.price_different}
+        different={!isScenarioOnly && price.price_different}
       />
     )
   }
   if (price.tiers?.length) {
+    const tierDiff = !isScenarioOnly && price.mode_different
     return (
       <div className='space-y-2'>
         {price.tiers.map((tier) => (
           <div
             key={`${tier.range}:${tier.condition_variable ?? ''}:${tier.condition_operator ?? ''}:${tier.condition_value ?? ''}`}
             className={
-              price.mode_different
-                ? 'bg-destructive/10 rounded p-2'
-                : 'rounded border p-2'
+              tierDiff ? 'bg-destructive/10 rounded p-2' : 'rounded border p-2'
             }
           >
             <p className='text-muted-foreground mb-1 text-xs'>
@@ -759,19 +766,19 @@ function PriceCellContent({
             <PriceLine
               label={t('Input')}
               value={tier.input}
-              different={price.mode_different}
+              different={tierDiff}
             />
             <PriceLine
               label={t('Output')}
               value={tier.output}
-              different={price.mode_different}
+              different={tierDiff}
             />
             {(tier.lanes ?? []).map((lane) => (
               <PriceLine
                 key={lane.key}
                 label={laneLabel(lane.key, t)}
                 value={lane.price}
-                different={price.mode_different}
+                different={tierDiff}
               />
             ))}
           </div>
@@ -782,7 +789,7 @@ function PriceCellContent({
   return (
     <div
       className={
-        price.mode_different && price.comparison_status !== 'scenario_only'
+        price.mode_different && !isScenarioOnly
           ? 'bg-destructive/10 text-destructive rounded p-2'
           : 'text-muted-foreground p-2'
       }
@@ -1072,6 +1079,7 @@ export function PriceMonitorPanel({
     mutationFn: async () => {
       const response = await updatePriceMonitorSettings({
         enabled: form.enabled,
+        channel_cost_monitor_enabled: form.channelCostMonitorEnabled,
         interval_minutes: form.intervalMinutes,
         timeout_seconds: form.timeoutSeconds,
         include_models_dev: form.includeModelsDev,
@@ -1121,16 +1129,23 @@ export function PriceMonitorPanel({
     mutationFn: ({
       channelId,
       costRatio,
+      source,
     }: {
       channelId: number
       costRatio: number
-    }) => updatePriceMonitorCostRatio(channelId, costRatio),
+      source: 'manual' | 'upstream'
+    }) => updatePriceMonitorCostRatio(channelId, costRatio, source),
   })
-  const handleSaveCostRatio = async (channelId: number, costRatio: number) => {
+  const handleSaveCostRatio = async (
+    channelId: number,
+    costRatio: number,
+    source: 'manual' | 'upstream'
+  ) => {
     try {
       const response = await costRatioMutation.mutateAsync({
         channelId,
         costRatio,
+        source,
       })
       if (!response.success) {
         toast.error(response.message || t('Failed to update the cost ratio'))
@@ -1547,6 +1562,24 @@ export function PriceMonitorPanel({
                   {snapshot?.comparison_model_counts?.above_platform ?? 0}
                 </p>
               </div>
+              <button
+                type='button'
+                className='hover:bg-muted/50 rounded-lg border p-3 text-left transition-colors'
+                onClick={() => {
+                  setPage(1)
+                  setFilters((current) => ({
+                    ...current,
+                    comparison: 'needs_review',
+                  }))
+                }}
+              >
+                <p className='text-muted-foreground text-sm'>
+                  {t('Scenario comparison required')}
+                </p>
+                <p className='mt-1 text-xl font-semibold'>
+                  {snapshot?.comparison_model_counts?.needs_review ?? 0}
+                </p>
+              </button>
               <div className='rounded-lg border p-3'>
                 <p className='text-muted-foreground text-sm'>
                   {t('Pricing sources')}
@@ -1946,6 +1979,32 @@ export function PriceMonitorPanel({
       >
         <fieldset disabled={!canEdit}>
           <FieldGroup className='grid gap-4 md:grid-cols-2'>
+            <Field
+              data-disabled={!canEdit}
+              orientation='horizontal'
+              className='rounded-md border px-3 py-3 md:col-span-2'
+            >
+              <FieldContent>
+                <FieldLabel htmlFor='price-monitor-channel-cost-monitor-enabled'>
+                  {t('Enable channel cost monitoring')}
+                </FieldLabel>
+                <FieldDescription>
+                  {t(
+                    'Pause or resume automatic upstream checks for all configured channels. Channel settings are preserved while paused.'
+                  )}
+                </FieldDescription>
+              </FieldContent>
+              <Switch
+                id='price-monitor-channel-cost-monitor-enabled'
+                checked={form.channelCostMonitorEnabled}
+                onCheckedChange={(channelCostMonitorEnabled) =>
+                  setForm((current) => ({
+                    ...current,
+                    channelCostMonitorEnabled,
+                  }))
+                }
+              />
+            </Field>
             <Field
               data-disabled={!canEdit}
               orientation='horizontal'

@@ -58,12 +58,3 @@ func ApplyPriceMonitorPrice(c *gin.Context) {
 	}
 	applyPriceMonitorDrafts(c, request)
 }
-
-func priceMonitorFieldNameForOptionKey(optionKey string) string {
-	for field, key := range priceMonitorApplyFieldOptionKeys {
-		if key == optionKey {
-			return field
-		}
-	}
-	return optionKey
-}

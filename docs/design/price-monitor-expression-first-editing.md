@@ -55,6 +55,8 @@
 
 ### 打开即自动转换
 
+> 2026-12-17 更新（见 [动态价格对比与防误改优化](price-monitor-dynamic-comparison-safety.md)）：打开时仍自动转换旧模型生成只读可视化预览基线，但不再直接标脏；仅在用户明确编辑、恢复默认或执行批量调整后才进入待提交 `changes`。静态按次表达式 `tier("request", fixed(X))` 现已纳入巡检静态对比与风险预览，不再被当作不可比动态规则跳过。
+
 会话打开时，对每一个旧配置模型（effective 含 `ModelRatio`/`ModelPrice` 等旧字段且非 `tiered_expr`）自动调用 `/api/option/model_pricing/convert`，静默应用为表达式草稿：保留全部已配置字段（旧字段作为历史配置），仅更新 `billing_setting.billing_mode="tiered_expr"` 与 `billing_setting.billing_expr`。无确认弹窗；最终保存仍走巡检风险预览与原子保存。
 
 - 有界并发（每批 5 个）；请求绑定模型与当前完整草稿，响应返回时按指纹复核草稿未变，过期结果丢弃并记录问题。

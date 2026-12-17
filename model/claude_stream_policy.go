@@ -117,10 +117,24 @@ func (channel *Channel) PreserveStreamValidationSetting(original *Channel) error
 			delete(settings, "stream_protocol_validation")
 		}
 	} else {
-		if _, legacyProvided := settings["claude_stream_validation"]; legacyProvided && old.StreamProtocolValidation != nil {
-			return ErrLegacyStreamValidationConflict
+		legacyCleared := false
+		if rawLegacy, legacyProvided := settings["claude_stream_validation"]; legacyProvided {
+			if old.StreamProtocolValidation != nil {
+				return ErrLegacyStreamValidationConflict
+			}
+			var legacyValue *bool
+			if err := common.Unmarshal(rawLegacy, &legacyValue); err != nil {
+				return err
+			}
+			if legacyValue == nil {
+				delete(settings, "claude_stream_validation")
+				legacyCleared = true
+			}
 		}
 		for key, value := range map[string]*bool{"stream_protocol_validation": old.StreamProtocolValidation, "claude_stream_validation": old.ClaudeStreamValidation} {
+			if key == "claude_stream_validation" && legacyCleared {
+				continue
+			}
 			if _, provided := settings[key]; !provided && value != nil {
 				encoded, err := common.Marshal(*value)
 				if err != nil {

@@ -155,8 +155,8 @@ func TestPriceMonitorSourceAbovePlatformTieredExpression(t *testing.T) {
 	require.True(t, priceMonitorSourceAbovePlatform(platform, higherSecondTier))
 	require.True(t, priceMonitorSourceAbovePlatform(platform, higherLane))
 	require.False(t, priceMonitorSourceAbovePlatform(platform, platform))
-	require.False(t, priceMonitorSourceAbovePlatform(platform, fewerTiers), "a different tier count is not comparable")
-	require.False(t, priceMonitorSourceAbovePlatform(platform, otherCondition), "different tier conditions are not comparable")
+	require.True(t, priceMonitorSourceAbovePlatform(platform, fewerTiers), "single-tier catch-all $99/$99 is comparable across all context lengths")
+	require.True(t, priceMonitorSourceAbovePlatform(platform, otherCondition), "different len thresholds are compared over their union intervals")
 	require.False(t, priceMonitorSourceAbovePlatform(platform, PriceMonitorPriceCell{Mode: priceMonitorModeExpression, Dynamic: true, Tiers: platform.Tiers}), "dynamic source expressions are not comparable")
 	require.False(t, priceMonitorSourceAbovePlatform(PriceMonitorPriceCell{Mode: priceMonitorModeExpression, Dynamic: true, Tiers: platform.Tiers}, higherSecondTier), "dynamic platform expressions are not comparable")
 }

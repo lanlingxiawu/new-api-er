@@ -75,7 +75,7 @@ func migrateProviderChannelManagementTables(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	require.NoError(t, db.AutoMigrate(
 		&model.AuthFlow{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.Option{},
-		&model.UserChannelExclusionCleanup{}, &model.ChannelCostConfig{},
+		&model.UserChannelExclusionCleanup{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{},
 		&model.ChannelDailyUsage{}, &model.ChannelLimitPeriodUsage{}, &model.PlatformChannelDailyStat{},
 	))
 }

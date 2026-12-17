@@ -90,9 +90,8 @@
 | **General（常规）** | `SidebarModules` | 1. Overview（概览）<br>2. Dashboard（数据看板）<br>3. API Keys（API 密钥）<br>4. Usage Logs（使用日志）<br>5. Audit Logs（审计日志）<br>6. Task Logs（任务日志） | `/dashboard/overview`<br>`/dashboard/models`<br>`/keys`<br>`/usage-logs/common`<br>`/usage-logs/audit`<br>`/usage-logs/task` | 核心入口在前，保持 `Audit Logs` 紧随 `Usage Logs` |
 | **Personal（个人中心）** | `SidebarModules` | 1. Wallet（钱包，2字）<br>2. Profile（个人资料，4字）<br>3. Security & Access（安全与访问，5字） | `/wallet`<br>`/profile`<br>`/security` | 组内按字数由短到长排列（2→4→5） |
 | **Employee Workspace（员工工作台）** | 仅 `isEmployee` | 1. My Customers（我的客户）<br>2. My Commission（我的提成） | `/customer-console`<br>`/commission` | 独立员工工作台，位于 `Personal` 之后、管理区之前 |
-| **Resources & Models（渠道与模型）** *(Admin)* | `role >= ADMIN` + 菜单权限 | 1. Channels（渠道，2字）<br>2. Models（模型，2字）<br>3. Authenticity Detection（真伪检测，4字）<br>4. Price monitor（价格巡检，4字）<br>5. Node Pool（号池节点，4字，超管） | `/channels`<br>`/models/metadata`<br>`/channels/detection`<br>`/price-monitor`<br>`/node-pool` | 核心在前 + 字数由短到长（2→2→4→4→4） |
-| **Users & Business（用户与商业）** *(Admin)* | `role >= ADMIN` + 菜单权限 | 1. Users（用户，2字）<br>2. Subscriptions（订阅，2字）<br>3. Redemption Codes（兑换码，3字）<br>4. Employee Management（员工管理，4字）<br>5. Business Overview（业务概览，4字） | `/users`<br>`/subscriptions`<br>`/redemption-codes`<br>`/employees`<br>`/commission-overview` | 核心在前 + 字数由短到长（2→2→3→4→4） |
-| **Platform & Settings（平台与运维）** *(Admin)* | `role >= ADMIN` + 菜单权限 | 1. Plugins（插件，2字，超管）<br>2. Request processing（请求处理，4字，超管）<br>3. Request Logs（请求日志，4字）<br>4. System Info（系统信息，4字）<br>5. System Settings（系统设置，4字） | `/task-plugins`<br>`/request-processing`<br>`/request-logs`<br>`/system-info`<br>`/system-settings/...` | 字数由短到长（2→4→4→4→4），`请求处理` 紧随 `插件`，`系统设置` 压底 |
+| **Operations & Business（运营管理）** *(Admin)* | `role >= ADMIN` + 菜单权限 | 1. Channels（渠道，2字）<br>2. Models（模型，2字）<br>3. Users（用户，2字）<br>4. Subscriptions（订阅，2字）<br>5. Redemption Codes（兑换码，3字）<br>6. Authenticity Detection（真伪检测，4字）<br>7. Price monitor（价格巡检，4字）<br>8. Employee Management（员工管理，4字）<br>9. Business Overview（业务概览，4字） | `/channels`<br>`/models/metadata`<br>`/users`<br>`/subscriptions`<br>`/redemption-codes`<br>`/channels/detection`<br>`/price-monitor`<br>`/employees`<br>`/commission-overview` | 合并原「渠道与模型」「用户与商业」为单一业务运营分组，按核心在前 + 字数由短到长排列（2→2→2→2→3→4→4→4→4）；9 项全部由 `admin_menu.*` 精准控权 |
+| **Platform & Settings（平台与运维）** *(Admin)* | `role >= ADMIN` + 菜单权限 | 1. Plugins（插件，2字，超管）<br>2. Request processing（请求处理，4字，超管）<br>3. Node Pool（号池节点，4字，超管）<br>4. Request Logs（请求日志，4字）<br>5. System Info（系统信息，4字）<br>6. System Settings（系统设置，4字） | `/task-plugins`<br>`/request-processing`<br>`/node-pool`<br>`/request-logs`<br>`/system-info`<br>`/system-settings/...` | 高敏/基础设施/底层配置归于一组（2→4→4→4→4→4），`请求处理` 紧随 `插件`，`系统设置` 压底；无底层权限的普通管理员自动隐藏整组 |
 
 > **关键实现说明**：
 > - `NavGroup` 增加 `adminOnly?: boolean`（替代 `use-sidebar-view.ts:80` 中硬编码的 `group.id === 'admin'`），并在过滤后 `.filter((g) => g.items.length > 0)`，确保只被授予部分菜单的管理员不会看到空分组。
@@ -179,7 +178,7 @@ useSidebarView() ──► 路由匹配 SYSTEM_SETTINGS_VIEW ?
 
 ## 6. 错误处理、国际化与边界情况
 
-- **国际化（7 语言同步）**：新增分组标题（如 `Employee Workspace`、`Resources & Models`、`Users & Business`、`Platform & Settings`、`Logs & Data Pipelines`、`Operations & Infrastructure`、`Model Rate Limiting`、`Recording & Retention`、`Cleanup & Log Files` 等）严格按 `i18n-translate` 技能同步补齐 `web/src/i18n/locales/{en,zh,zh-TW,fr,ja,ru,vi}.json`（UTF-8 无 BOM），并同步检查后端 `i18n/locales/{en,zh}.json` 中对应的权限组标题。
+- **国际化（7 语言同步）**：新增分组标题（如 `Employee Workspace`、`Operations & Business`、`Platform & Settings`、`Logs & Data Pipelines`、`Operations & Infrastructure`、`Model Rate Limiting`、`Recording & Retention`、`Cleanup & Log Files` 等）严格按 `i18n-translate` 技能同步补齐 `web/src/i18n/locales/{en,zh,zh-TW,fr,ja,ru,vi}.json`（UTF-8 无 BOM）；权限目录的分组标题由前端按 `group_label_key` 翻译。
 - **单 scope 管理员边缘场景**：仅拥有单一系统设置 scope（如仅 `system-tuning.relay-timeout` 或 `operations.behavior`）的管理员，点击“系统设置”入口能直接进入其首个可见分区，侧边栏只展开其有权限的新分组，且访问其他分组仍返回 `/403`。
 - **徽章（Badge）传播**：
   - `Model Pricing` 的待定价数量角标继续同时显示在主侧栏 `System Settings`、系统设置侧栏 `Billing & Payment` 组以及 `Model Pricing` 子项上（满足 `sidebar-config.test.tsx`）。
@@ -201,7 +200,7 @@ useSidebarView() ──► 路由匹配 SYSTEM_SETTINGS_VIEW ?
 按 Rule 15.2 / 15.7 先补充/更新回归测试再实施：
 1. **前端单元测试（Vitest）**：
    - `web/src/features/system-settings/__tests__/access.test.ts`：校验 57 个设置项无遗漏、无重复、单 scope 管理员直达与 403 拦截全覆盖。
-   - `web/src/hooks/__tests__/sidebar-view.test.tsx` 与 `sidebar-config.test.tsx`：校验新分组（含 `Employee Workspace`、管理员 3 个分组、空组自动隐藏、待定价角标、员工/普通/只读管理员/超管视图）、移除失效管理员开关后的 `SidebarModulesAdmin` 兼容行为。
+   - `web/src/hooks/__tests__/sidebar-view.test.tsx` 与 `sidebar-config.test.tsx`：校验新分组（含 `Employee Workspace`、管理员 2 个分组、空组自动隐藏、待定价角标、员工/普通/只读管理员/超管视图）、移除失效管理员开关后的 `SidebarModulesAdmin` 兼容行为。
    - `web/src/components/__tests__/command-menu.test.tsx`：校验搜索按角色过滤及 `Request processing` 紧随 `Plugins`。
    - `web/src/features/system-settings/maintenance/__tests__/log-settings.test.tsx`：校验 `Log Maintenance` 双页签切换、表单草稿保留、只读管理员仅浏览不可修改/不可触发清理。
    - 路由重定向测试：`/marketplace → /pricing`、`/customers → /employees`。
@@ -228,8 +227,8 @@ useSidebarView() ──► 路由匹配 SYSTEM_SETTINGS_VIEW ?
    - `Profile → SidebarModulesCard` 对齐侧边栏标题，并为员工账号展示 `My Customers` 与 `My Commission` 开关。
 3. **主侧边栏与个人下拉菜单重整**：
    - 员工入口拆出为独立分组 `Employee Workspace`（`My Customers` → `My Commission`）；
-   - `Personal` 与顶栏 `ProfileDropdown` 顺序统一为 `Profile → Wallet → Security & Access`；
-   - `Admin` 15 项拆为 `Resources & Models`、`Users & Business`、`Platform & Settings` 三个 `adminOnly` 分组，按权限逐项过滤并自动隐藏空分组。
+   - `Personal` 与顶栏 `ProfileDropdown` 顺序统一为 `Wallet → Profile → Security & Access`；
+   - `Admin` 15 项归为 `Operations & Business`、`Platform & Settings` 两个 `adminOnly` 分组，按权限逐项过滤并自动隐藏空分组。
 4. **系统设置 9 组 / 57 分区与后端权限目录对齐（方案 A）**：
    - `system-settings.config.ts` 与 `access.ts` 按 9 个业务域重整全部 57 个分区（保留全部原 URL 与 Casbin scope），同步修正 `auth`、`request-policies`、`operations`、`security` 的组内顺序与 `Model Rate Limiting` 标题；
    - `service/authz/resources_system_settings.go` 同步更新全部 60 条权限资源的展示 `Group` / `GroupLabelKey` / `LabelKey` / `Sort`（不改任何 `Resource` ID），将 3 个历史兼容 scope 归入末尾 `Legacy compatibility` 分组。
@@ -250,16 +249,23 @@ useSidebarView() ──► 路由匹配 SYSTEM_SETTINGS_VIEW ?
    - 保留 `router/api-router.go` 对 `/api/admin/customer` 的 `AdminMenuEmployeesView` 权限守卫，以及 `web/src/features/customers/api.ts`、`types.ts` 供员工端 `/customer-console` 与 `usage-logs/audit` 复用。
 2. **管理员权限逻辑修复与编辑器排版重构**：
    - **后端依赖归一化与菜单分组对齐**：
-     - [service/authz/resources_admin_menu.go](file:///F:/code/new-api-er/service/authz/resources_admin_menu.go) 按管理侧边栏 3 大分组（`Resources & Models`、`Users & Business`、`Platform & Settings`）补齐 `Group` / `GroupLabelKey` / `Sort`；
+     - [service/authz/resources_admin_menu.go](file:///F:/code/new-api-er/service/authz/resources_admin_menu.go) 按管理侧边栏 2 大分组（`Operations & Business`、`Platform & Settings`）补齐 `Group` / `GroupLabelKey` / `Sort`；
      - [service/authz/resources_audit.go](file:///F:/code/new-api-er/service/authz/resources_audit.go) 将 `Audit Logs` 排序置于 `Security monitoring` 之前；
      - [service/authz/resources_system_settings.go](file:///F:/code/new-api-er/service/authz/resources_system_settings.go)、[service/authz/override.go](file:///F:/code/new-api-er/service/authz/override.go) 与 [service/authz/resolver.go](file:///F:/code/new-api-er/service/authz/resolver.go) 补齐依赖联动：`audit:export → audit:read`、`audit_security:(manage|export|delete) → audit_security:read` 及跨资源 `audit_security:* ↔ audit:read`（与 `router/api-router.go` 路由鉴权严格一致）。
    - **前端权限联动与抽屉排版重构**：
      - [web/src/lib/admin-permissions.ts](file:///F:/code/new-api-er/web/src/lib/admin-permissions.ts) 同步导出 `permissionPrerequisite` / `toggleAdminPermission` 并在 `normalizeAdminPermissions` 中镜像后端依赖规则；
      - [web/src/features/users/components/admin-permissions-editor.tsx](file:///F:/code/new-api-er/web/src/features/users/components/admin-permissions-editor.tsx) 重构排版：
-       - **菜单访问**：按 3 个侧边栏分组卡片展示，紧凑单行勾选并提供组级 `Show all`（仅开启可见，不误开敏感的 `View details`）/ `Clear`；
+       - **菜单访问**：按 2 个侧边栏分组展示，紧凑单行勾选并提供组级 `Show all`（仅开启可见，不误开敏感的 `View details`）/ `Clear`；
        - **系统设置**：默认隐藏 3 个已退役的历史兼容 scope（仅当该管理员仍持有授权时展示以便 Root 收回，总计从 `120` 回归 `114`）；提供搜索框、`All / Enabled only` 筛选、`Expand all / Collapse all`、按 9 大业务分组的可折叠紧凑矩阵（`设置项 | 可见 | 允许编辑`）与组级 `View all / Edit all / Clear` 快捷操作，消除 60 次重复样板描述与层级混淆；
        - **令牌/渠道/其他权限**：统一为带启用计数徽章的分卡片布局，`Security monitoring` 明确标注对 `Audit Logs` 查看权限的依赖；
      - 12 个新增权限编辑器 UI 键通过标准脚本同步至全部 7 种前端语言文件并完成 `bun run i18n:sync`（UTF-8 无 BOM）。
+
+### 9.3 管理区分组二次合并（2026-12-17）
+
+- 原「渠道与模型」「用户与商业」合并为 `Operations & Business`（`admin-operations`），9 个业务入口按核心在前、同层级字数由短到长排列；`Node Pool` 移至 `Platform & Settings`，与插件、请求处理等超管基础设施入口放在一起。
+- 本次仅调整前端分组 ID、标题、顺序，以及后端权限目录的 `Group` / `GroupLabelKey` / `Sort`。11 个 `admin_menu.*` 资源 ID、动作、默认角色基线和用户已保存的授权矩阵均不变，无需权限数据迁移。
+- 侧边栏、全局搜索和路由继续通过 URL → `admin_menu.*` 映射逐项过滤；空分组自动隐藏。插件、请求处理、号池节点仍仅超管可见，系统设置仍按 `system_settings.*` 分区权限显示，不新增组级绕过。
+- 权限编辑器的组级 `Show all` / `Clear` 随目录归组作用于合并后的对应资源集合；`Show all` 仍只授予 `view`，不会附带开启请求日志的 `view_detail`。
 
 ### 验证记录
 
@@ -270,3 +276,4 @@ useSidebarView() ──► 路由匹配 SYSTEM_SETTINGS_VIEW ?
 - **后端 Go 测试**：`go test -count=1 ./service/authz/... ./router/...` 全部通过（`service/authz` 1.34s，`router` 10.37s）。
 - **合规检查**：5 个上游受保护认证文件 `git diff` 为空；7 语言 JSON 无 BOM；未改动任何 AI 中继热路径或数据库结构。
 - **未执行项**：未在真实浏览器与运行中的后端实例上执行端到端视觉验收，未部署。
+- **2026-12-17 二次合并复核**：前端 5 个相关测试文件 50/50 通过；`go test -count=1 ./service/authz/... ./router/...` 通过；`bun run typecheck`、`bun run lint`（0 错误）、`bun run build` 通过；全部 11 个菜单资源的目录分组/顺序、仅运营权限、仅平台权限、合并组批量授权均有回归覆盖；7 语言 JSON 完整且无 BOM，旧分组文案键已清理。

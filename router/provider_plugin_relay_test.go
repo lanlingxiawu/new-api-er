@@ -136,7 +136,7 @@ func newRelayHarness(t *testing.T) *relayHarness {
 	model.StartRelayLogFlushLoop()
 	require.NoError(t, i18n.Init())
 	ratio_setting.InitRatioSettings()
-	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Log{}, &model.Option{}, &model.Task{}, &model.QuotaData{}, &model.SystemTask{}, &model.ChannelCostConfig{},
+	require.NoError(t, model.DB.AutoMigrate(&model.Channel{}, &model.Log{}, &model.Option{}, &model.Task{}, &model.QuotaData{}, &model.SystemTask{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{},
 		&model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.UserAccessToken{}))
 	previousMemory, previousLog, previousBatch, previousTimeout := common.MemoryCacheEnabled, common.LogConsumeEnabled, common.BatchUpdateEnabled, constant.StreamingTimeout
 	common.MemoryCacheEnabled, common.LogConsumeEnabled, common.BatchUpdateEnabled, constant.StreamingTimeout = true, true, false, 30

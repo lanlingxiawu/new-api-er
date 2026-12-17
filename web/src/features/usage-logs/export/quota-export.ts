@@ -1,3 +1,5 @@
+import type { ExportMode, SummaryDimension } from './types'
+
 export interface QuotaExportJobFilters {
   user_id?: number
   username?: string
@@ -21,6 +23,8 @@ export interface QuotaExportDraft {
   header: boolean
   csvBom: boolean
   timezone: string
+  mode: ExportMode
+  summaryDims: SummaryDimension[]
   /** Root is the only role that may send token and node filters. */
   root: boolean
 }
@@ -35,6 +39,8 @@ export interface QuotaExportRequest {
     csv_bom: boolean
     timezone: string
   }
+  mode: ExportMode
+  summary_dims?: SummaryDimension[]
 }
 
 function runeCount(value: string): number {
@@ -79,6 +85,12 @@ export function buildQuotaExportRequest(
   ) {
     return undefined
   }
+  if (
+    (draft.mode === 'detail' && draft.summaryDims.length > 0) ||
+    (draft.mode !== 'detail' && draft.summaryDims.length === 0)
+  ) {
+    return undefined
+  }
   return {
     filters: {
       start_timestamp: draft.start,
@@ -96,6 +108,8 @@ export function buildQuotaExportRequest(
       csv_bom: draft.csvBom,
       timezone: draft.timezone,
     },
+    mode: draft.mode,
+    summary_dims: draft.mode === 'detail' ? undefined : draft.summaryDims,
   }
 }
 

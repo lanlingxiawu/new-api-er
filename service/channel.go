@@ -99,8 +99,8 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 
 // ShouldEnableChannel 判断一次成功调用后是否应当自动启用该渠道。
 //
-// 入参从 status 改成整个 channel，是为了能识别「因每日金额上限被禁用」的渠道：这类渠道
-// 的 Key 通常是好的、测试必然通过，若不豁免就会被立刻错误恢复，等于让每日上限失效。
+// 入参从 status 改成整个 channel，是为了识别每日上限和成本监控禁用的渠道：这些渠道
+// 的 Key 通常是好的、测试必然通过，若不豁免就会被立刻错误恢复，等于让禁用失效。
 func ShouldEnableChannel(newAPIError *types.NewAPIError, channel *model.Channel) bool {
 	if !common.AutomaticEnableChannelEnabled {
 		return false
@@ -111,7 +111,7 @@ func ShouldEnableChannel(newAPIError *types.NewAPIError, channel *model.Channel)
 	if channel == nil || channel.Status != common.ChannelStatusAutoDisabled {
 		return false
 	}
-	if IsDailyLimitDisabled(channel) {
+	if IsDailyLimitDisabled(channel) || model.IsCostMonitorDisabled(channel) {
 		return false
 	}
 	return true

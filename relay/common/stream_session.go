@@ -90,6 +90,9 @@ type StreamSession struct {
 	receivedTranscript  bool // 接收侧已计入转录 delta，完成快照不再重复估算。
 
 	RequireClaudeProtocol bool // Set by the strict Claude handler before reading; other upstreams retain auto-detection.
+	replyStopErr          error
+	replyErrorDelivered   bool
+	replyWriteErr         error
 }
 
 // streamTool 缓存一个待完成工具调用的名称与参数；所有字段仅在会话锁内操作。
@@ -228,6 +231,65 @@ func (s *StreamSession) Fail(reason StreamEndReason, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.failLocked(reason, err)
+}
+
+// MarkReplyStopped records a request-plugin stop even when the generic session
+// was disabled by a dedicated protocol handler such as strictClaudeStream.
+func (s *StreamSession) MarkReplyStopped(err error, errorDelivered bool) {
+	if s == nil || err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.replyStopErr == nil {
+		s.replyStopErr = err
+		s.replyErrorDelivered = errorDelivered
+	}
+	s.mu.Unlock()
+}
+
+// ReplyStopError returns the recorded request-plugin stop cause, if any.
+func (s *StreamSession) ReplyStopError() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replyStopErr
+}
+
+// ReplyErrorDelivered reports whether the reply-plugin stop error frame was
+// written and flushed to the client.
+func (s *StreamSession) ReplyErrorDelivered() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replyErrorDelivered
+}
+
+// MarkReplyWriteError records the first downstream write/flush error seen by
+// replyWriter when a dedicated handler disabled the generic session.
+func (s *StreamSession) MarkReplyWriteError(err error) {
+	if s == nil || err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.replyWriteErr == nil {
+		s.replyWriteErr = err
+	}
+	s.mu.Unlock()
+}
+
+// ReplyWriteError returns the first downstream write/flush error recorded by
+// replyWriter, if any.
+func (s *StreamSession) ReplyWriteError() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replyWriteErr
 }
 
 // ClientFailed 保存首个下游写入/刷新错误 err 并关闭上游；nil 错误或非活动会话跳过，不覆盖已有上游原因。

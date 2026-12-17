@@ -28,6 +28,7 @@ import { LogExportCenter } from '..'
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   jobs: vi.fn(),
+  options: vi.fn(),
   navigate: vi.fn(),
   search: {} as {
     exportFilters?: Record<string, unknown>
@@ -54,6 +55,10 @@ vi.mock('@tanstack/react-router', async () => {
     }),
   }
 })
+vi.mock('../employee-api', async (original) => ({
+  ...(await original<typeof import('../employee-api')>()),
+  exportRequest: mocks.options,
+}))
 vi.mock('../api', () => ({
   createQuotaExportJob: mocks.create,
   getExportJobs: mocks.jobs,
@@ -64,7 +69,9 @@ vi.mock('./new-export-sheet', () => ({
   NewExportSheet: () => <div data-testid='usage-export-form' />,
 }))
 vi.mock('./employee-template-manager', () => ({
-  EmployeeTemplateManager: () => <div data-testid='employee-templates' />,
+  EmployeeTemplateManager: (props: { initialSource?: string }) => (
+    <div data-testid='employee-templates' data-source={props.initialSource} />
+  ),
 }))
 
 const MAX_RANGE = 31 * 86400
@@ -95,6 +102,16 @@ function renderCenter(self = false) {
 beforeEach(() => {
   mocks.create.mockReset()
   mocks.create.mockResolvedValue('job-1')
+  mocks.options.mockReset().mockImplementation(async (_method, url: string) => {
+    const keyword = new URL(url, 'http://localhost').searchParams.get('keyword')
+    let items: { value: string; label: string }[] = []
+    if (keyword === 'Primary' || keyword === '7') {
+      items = [{ value: '7', label: 'Primary' }]
+    } else if (keyword === '0') {
+      items = [{ value: '0', label: '0' }]
+    }
+    return { items, next_cursor: '' }
+  })
   mocks.navigate.mockReset()
   mocks.search = {}
   mocks.navigate.mockImplementation(({ search }) => {
@@ -106,6 +123,7 @@ beforeEach(() => {
   mocks.jobs.mockResolvedValue({
     enabled: true,
     max_range_sec: MAX_RANGE,
+    summary_dimensions: ['date', 'token_name', 'channel_name', 'model_name'],
     jobs: [
       {
         job_id: 'quota-job',
@@ -163,7 +181,10 @@ it('restores the export data source from the route search', async () => {
     'aria-pressed',
     'true'
   )
-  expect(screen.queryByTestId('employee-templates')).not.toBeInTheDocument()
+  expect(screen.getByTestId('employee-templates')).toHaveAttribute(
+    'data-source',
+    'quota'
+  )
 })
 
 it('opens the quota form for an administrator and sends a stored channel zero', async () => {
@@ -181,18 +202,21 @@ it('opens the quota form for an administrator and sends a stored channel zero', 
       '/api/data/quota/export'
     )
   )
-  expect(screen.queryByTestId('employee-templates')).not.toBeInTheDocument()
+  expect(screen.getByTestId('employee-templates')).toHaveAttribute(
+    'data-source',
+    'quota'
+  )
   expect(await screen.findByText('alice · #0')).toBeVisible()
 
   await user.click(screen.getByRole('button', { name: 'New Export' }))
   const dialog = screen.getByRole('dialog', { name: 'Quota Data' })
   expect(dialog).toBeVisible()
+  expect(dialog).toHaveAttribute('data-slot', 'sheet-content')
   expect(screen.getByLabelText('User ID')).toBeVisible()
-  expect(screen.getByLabelText('Channel ID')).toHaveAttribute(
-    'inputmode',
-    'numeric'
-  )
-  expect(screen.getByLabelText('Username')).toHaveAttribute('inputmode', 'text')
+  expect(screen.getByRole('combobox', { name: 'Channel' })).toBeVisible()
+  expect(screen.getByRole('combobox', { name: 'Username' })).toBeVisible()
+  expect(screen.getByRole('combobox', { name: 'Model' })).toBeVisible()
+  expect(screen.getByRole('combobox', { name: 'Group' })).toBeVisible()
   expect(screen.queryByLabelText('Token ID')).not.toBeInTheDocument()
   expect(screen.queryByLabelText('Node')).not.toBeInTheDocument()
   expect(screen.queryByText('Invalid parameters')).not.toBeInTheDocument()
@@ -201,7 +225,8 @@ it('opens the quota form for an administrator and sends a stored channel zero', 
   expect(screen.getByRole('alert')).toHaveTextContent('Invalid parameters')
   expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
   await user.clear(screen.getByLabelText('User ID'))
-  await user.type(screen.getByLabelText('Channel ID'), '0')
+  await user.type(screen.getByRole('combobox', { name: 'Channel' }), '0')
+  await user.click(await screen.findByRole('option', { name: '0' }))
   await user.click(screen.getByRole('button', { name: 'Export' }))
   await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1))
   const payload = mocks.create.mock.calls[0][0]
@@ -225,6 +250,55 @@ it('opens the quota form for an administrator and sends a stored channel zero', 
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   expect(screen.getByTestId('employee-templates')).toBeVisible()
   expect(screen.getByTestId('usage-export-form')).toBeInTheDocument()
+})
+
+it.each(['Primary', '7'])(
+  'filters administrator quota exports by channel name or ID (%s)',
+  async (keyword) => {
+    const client = renderCenter()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Quota Data' }))
+    await user.click(screen.getByRole('button', { name: 'New Export' }))
+    const channel = await screen.findByRole('combobox', { name: 'Channel' })
+    await user.type(channel, keyword)
+    await user.click(
+      await screen.findByRole('option', { name: 'Primary · #7' })
+    )
+    expect(channel).toHaveValue('Primary · #7')
+    await user.click(screen.getByRole('button', { name: 'Export' }))
+    await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1))
+    expect(mocks.create.mock.calls[0][0].filters).toEqual(
+      expect.objectContaining({ channel_id: 7 })
+    )
+    expect(mocks.options).toHaveBeenCalledWith(
+      'get',
+      expect.stringContaining(`field=channel&keyword=${keyword}`),
+      undefined,
+      { quiet: true }
+    )
+    client.clear()
+  }
+)
+
+it('submits selected summary dimensions and blocks an empty selection', async () => {
+  const client = renderCenter()
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Quota Data' }))
+  await user.click(screen.getByRole('button', { name: 'New Export' }))
+  await user.click(screen.getByRole('radio', { name: 'Aggregated summary' }))
+  for (const label of ['Date', 'Token', 'Channel', 'Model']) {
+    await user.click(screen.getByRole('button', { name: label }))
+  }
+  expect(screen.getByRole('button', { name: 'Export' })).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Date' }))
+  await user.click(screen.getByRole('button', { name: 'Model' }))
+  await user.click(screen.getByRole('button', { name: 'Export' }))
+  await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1))
+  expect(mocks.create.mock.calls[0][0]).toMatchObject({
+    mode: 'summary',
+    summary_dims: ['date', 'model_name'],
+  })
+  client.clear()
 })
 
 it('keeps usage-only task filters off the quota list', async () => {

@@ -108,7 +108,7 @@ func TestSub2APIProberProtectsTheHost(t *testing.T) {
 		}
 		prober.fetch(context.Background(), sub2apiChannel(i+1, url, strings.Join(keys, "\n")))
 	}
-	assert.Len(t, api.billingCalls, priceMonitorSub2APIMaxRejectedPerHost)
+	assert.Len(t, api.billingCalls, priceMonitorSub2APIRatioLimit)
 	blocked := prober.fetch(context.Background(), sub2apiChannel(99, url, "sk-x"))
 	assert.Equal(t, priceMonitorRatioReasonWaiting, blocked.reason, "not counted as attempted, retried next round")
 

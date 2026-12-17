@@ -273,7 +273,13 @@ type RelayInfo struct {
 	StreamValidationPolicy       StreamValidationPolicy
 	StreamProcessingOwner        StreamProcessingOwner
 	// Responses WS settles before its terminal write. Only logging is postponed.
-	DeferStreamLog                 func(func())
+	DeferStreamLog                 func(func()) `json:"-"`
+	// FinishReply flushes or stops an active request-plugin reply check before
+	// stream settlement snapshots delivery state.
+	FinishReply func() `json:"-"`
+	// OnReplyDelivered receives SSE bytes actually released and flushed by
+	// replyWriter when a dedicated handler (strictClaudeStream) tracks delivery.
+	OnReplyDelivered func([]byte) `json:"-"`
 	claudeValidationPolicy         StreamValidationPolicy
 	streamPolicyFrozen             bool
 	conversionDiagnosticKeys       map[conversionDiagnosticKey]struct{}

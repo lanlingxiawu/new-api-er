@@ -30,40 +30,6 @@ func TestFilterPriceMonitorMarketplaceModelsExcludesWhitelist(t *testing.T) {
 	require.Contains(t, caseSensitive, "Gemini-Pro")
 }
 
-func TestBuildPriceMonitorItemsFiltersMarketplaceAndUntrustedSources(t *testing.T) {
-	differences := map[string]map[string]dto.DifferenceItem{
-		"visible-model": {
-			"model_ratio": {
-				Current: 2.0,
-				Upstreams: map[string]interface{}{
-					"channel-a": "same",
-					"channel-b": 3.0,
-					"channel-c": 5.0,
-					"official":  4.0,
-				},
-				Confidence: map[string]bool{"channel-a": true, "channel-b": false, "channel-c": true, "official": true},
-			},
-		},
-		"hidden-model": {
-			"model_ratio": {Current: 1.0, Upstreams: map[string]interface{}{"official": 2.0}, Confidence: map[string]bool{"official": true}},
-		},
-	}
-
-	items := buildPriceMonitorItems(
-		differences,
-		map[string]struct{}{"visible-model": {}},
-		map[string]string{"channel-a": priceSourceChannel, "channel-b": priceSourceChannel, "channel-c": priceSourceChannel, "official": priceSourceOfficial},
-		map[string]map[string]struct{}{"channel-a": {"visible-model": {}}, "channel-b": {"visible-model": {}}, "channel-c": {"other-model": {}}},
-	)
-
-	require.Equal(t, []PriceMonitorItem{{
-		Model:    "visible-model",
-		Field:    "model_ratio",
-		Platform: 2.0,
-		Sources:  []PriceMonitorSource{{Name: "official", Value: 4.0, Type: priceSourceOfficial}},
-	}}, items)
-}
-
 func TestBuildPriceMonitorMatrixConvertsEverySourceIndependently(t *testing.T) {
 	localData := map[string]any{
 		"model_ratio":      map[string]float64{"model-a": 1},
@@ -400,25 +366,6 @@ func TestQueryPriceMonitorMatrixFiltersModelsSourcesAndPaginates(t *testing.T) {
 	require.Len(t, result.Items, 1)
 	require.Equal(t, "alpha-plus", result.Items[0].Model)
 	require.NotContains(t, result.Items[0].Prices, "channel")
-}
-
-func TestQueryPriceMonitorSnapshotFiltersBeforePagination(t *testing.T) {
-	snapshot := PriceMonitorSnapshot{CheckedAt: 123, Status: "partial", PasswordExpireAt: 456, Items: []PriceMonitorItem{
-		{Model: "alpha", Field: "model_ratio", Sources: []PriceMonitorSource{{Name: "one", Type: priceSourceChannel, Value: 2.0}}},
-		{Model: "alpha-plus", Field: "model_price", Sources: []PriceMonitorSource{{Name: "official", Type: priceSourceOfficial, Value: 3.0}}},
-		{Model: "alpha-plus", Field: "completion_ratio", Sources: []PriceMonitorSource{{Name: "official", Type: priceSourceOfficial, Value: 4.0}}},
-		{Model: "beta", Field: "model_ratio", Sources: []PriceMonitorSource{{Name: "two", Type: priceSourceChannel, Value: 4.0}}},
-	}}
-
-	result := queryPriceMonitorSnapshot(snapshot, priceMonitorQuery{Model: "alpha", Source: priceSourceOfficial, Page: 1, PageSize: 1})
-	require.Equal(t, int64(123), result.CheckedAt)
-	require.Equal(t, int64(456), result.PasswordExpireAt)
-	require.Equal(t, "partial", result.Status)
-	require.Equal(t, 2, result.Total)
-	require.Equal(t, 1, result.ModelTotal)
-	require.Len(t, result.Items, 1)
-	require.Equal(t, "alpha-plus", result.Items[0].Model)
-	require.Empty(t, result.Items[0].Sources[0].Type)
 }
 
 func TestQueryPriceMonitorMatrixKeepsColumnsUsedOutsideCurrentPage(t *testing.T) {
@@ -871,26 +818,6 @@ func TestQueryPriceMonitorMatrixComparisonHeaderMappings(t *testing.T) {
 	}
 }
 
-func TestQueryPriceMonitorSnapshotPaginationBoundaries(t *testing.T) {
-	snapshot := PriceMonitorSnapshot{Items: []PriceMonitorItem{
-		{Model: "alpha", Field: "model_ratio"},
-		{Model: "beta", Field: "model_ratio"},
-	}}
-
-	defaulted := queryPriceMonitorSnapshot(snapshot, priceMonitorQuery{Page: 0, PageSize: 0})
-	require.Equal(t, 1, defaulted.Page)
-	require.Equal(t, 20, defaulted.PageSize)
-	require.Equal(t, 2, defaulted.ModelTotal)
-
-	beyondEnd := queryPriceMonitorSnapshot(snapshot, priceMonitorQuery{Page: 3, PageSize: 1})
-	require.Empty(t, beyondEnd.Items)
-	require.Equal(t, 2, beyondEnd.Total)
-	require.Equal(t, 2, beyondEnd.ModelTotal)
-
-	clamped := queryPriceMonitorSnapshot(snapshot, priceMonitorQuery{Page: 1, PageSize: 201})
-	require.Equal(t, 200, clamped.PageSize)
-}
-
 func TestPriceMonitorPageAvailabilityContract(t *testing.T) {
 	require.Contains(t, zhPriceMonitorPage(t), `id="price-matrix-table"`)
 	require.Contains(t, zhPriceMonitorPage(t), `class="table-scroll"`)
@@ -1138,22 +1065,25 @@ func TestPriceMonitorSnapshotStoreRoundTripAndCorruptFileFallback(t *testing.T) 
 	want := PriceMonitorSnapshot{
 		CheckedAt:             123,
 		Status:                "success",
-		ComparisonModelCounts: PriceMonitorComparisonModelCounts{PlatformOfficial: 1, PlatformChannel: 2, ChannelOfficial: 3},
+		ComparisonModelCounts: PriceMonitorComparisonModelCounts{PlatformOfficial: 1, PlatformChannel: 2, ChannelOfficial: 3, NeedsReview: 1},
 		AccessPassword:        "secret",
-		Items:                 []PriceMonitorItem{{Model: "m", Field: "model_ratio"}},
 		SourceHeaders:         []PriceMonitorSourceHeader{},
-		MatrixItems:           []PriceMonitorMatrixItem{},
+		MatrixItems: []PriceMonitorMatrixItem{{
+			Model: "dyn",
+			Prices: map[string]PriceMonitorPriceCell{
+				"ch": {Mode: priceMonitorModeExpression, Dynamic: true, Expr: `tier("std", p * 2) * (hour("UTC") < 8 ? 0.5 : 1)`},
+			},
+		}},
 	}
 	require.NoError(t, store.Save(want))
-	require.Equal(t, want, store.Get())
-
 	reloaded := newPriceMonitorSnapshotStore(path)
 	require.NoError(t, reloaded.Load())
-	require.Equal(t, want, reloaded.Get())
+	require.Equal(t, want.MatrixItems[0].Prices["ch"].Expr, reloaded.Get().MatrixItems[0].Prices["ch"].Expr, "private source_expressions must hydrate Expr across restarts")
+	require.Equal(t, want.ComparisonModelCounts, reloaded.Get().ComparisonModelCounts)
 
 	require.NoError(t, writePriceMonitorFile(path, []byte("not-json")))
 	require.Error(t, reloaded.Load())
-	require.Equal(t, want, reloaded.Get())
+	require.Equal(t, want.MatrixItems[0].Prices["ch"].Expr, reloaded.Get().MatrixItems[0].Prices["ch"].Expr)
 }
 
 func TestPriceMonitorSnapshotStoreConcurrentReaders(t *testing.T) {

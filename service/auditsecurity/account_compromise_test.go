@@ -14,6 +14,13 @@ func compromiseEvent(id string, actor int, at int64, ip, action string) model.Se
 	return Normalize(model.AuditLog{EventId: id, RequestId: id, UserId: actor, ActorRole: common.RoleCommonUser, CreatedAt: at, Ip: ip, UserAgent: "fixture-client", Action: action, Success: true, Other: model.AuditOther{Op: &model.AuditOperation{Identity: &model.AuditIdentity{ActorID: actor, Role: common.RoleCommonUser, AuthVersion: 1}, Params: model.AuditFields{"id": actor, "returned_ids": []int{actor}, "count": 1}}}})
 }
 
+func priorSessionReuseEvent(event model.SecurityEvent) model.SecurityEvent {
+	event.EventID += "-prior"
+	event.RequestID += "-prior"
+	event.At--
+	return event
+}
+
 func TestMultiAccountKeyAccessRequiresEachTargetsOwnEvidence(t *testing.T) {
 	cfg := operation_setting.DefaultAuditSecuritySetting()
 	var events []model.SecurityEvent

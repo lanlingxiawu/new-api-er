@@ -40,7 +40,7 @@ func parseQuotaExportRequest(c *gin.Context, role int) (*model.QuotaExportFilter
 		return nil, 0, 0, opts, err
 	}
 	for key := range body {
-		if key != "filters" && key != "options" {
+		if key != "filters" && key != "options" && key != "mode" && key != "summary_dims" {
 			return nil, 0, 0, opts, invalid
 		}
 	}
@@ -135,6 +135,47 @@ func parseQuotaExportRequest(c *gin.Context, role int) (*model.QuotaExportFilter
 	return filter, start, end, opts, nil
 }
 
+func parseQuotaExportSummaryMode(c *gin.Context) (string, []string, error) {
+	var raw map[string]json.RawMessage
+	if err := common.UnmarshalBodyReusable(c, &raw); err != nil {
+		return "", nil, err
+	}
+	for _, key := range []string{"mode", "summary_dims"} {
+		if value, ok := raw[key]; ok && string(value) == "null" {
+			return "", nil, model.ErrLogExportDataSource
+		}
+	}
+	encoded, err := common.Marshal(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	var body struct {
+		Mode        string   `json:"mode"`
+		SummaryDims []string `json:"summary_dims"`
+	}
+	if err := common.Unmarshal(encoded, &body); err != nil {
+		return "", nil, err
+	}
+	mode := body.Mode
+	if mode == "" {
+		mode = model.LogExportModeDetail
+	}
+	if mode == model.LogExportModeDetail {
+		if len(body.SummaryDims) != 0 {
+			return "", nil, model.ErrLogExportDataSource
+		}
+		return mode, body.SummaryDims, nil
+	}
+	if mode != model.LogExportModeSummary && mode != model.LogExportModeBoth {
+		return "", nil, model.ErrLogExportDataSource
+	}
+	dims, err := model.NormalizeQuotaSummaryDimensions(body.SummaryDims)
+	if err != nil {
+		return "", nil, err
+	}
+	return mode, dims, nil
+}
+
 func quotaExportInt(raw json.RawMessage, required bool) (int64, error) {
 	if len(raw) == 0 {
 		if required {
@@ -162,6 +203,15 @@ func CreateQuotaExportJob(c *gin.Context) {
 	filter, start, end, opts, err := parseQuotaExportRequest(c, access.Role)
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	mode, summaryDims, err := parseQuotaExportSummaryMode(c)
+	if err != nil {
+		if errors.Is(err, model.ErrLogSummaryNoDimensions) {
+			common.ApiErrorI18n(c, i18n.MsgLogExportSummaryNoDimensions)
+		} else {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		}
 		return
 	}
 	setting := operation_setting.GetLogExportSetting()
@@ -196,7 +246,8 @@ func CreateQuotaExportJob(c *gin.Context) {
 		Options:      opts,
 		Lang:         i18n.GetLangFromContext(c),
 		Format:       model.LogExportFormatCSVGz,
-		Mode:         model.LogExportModeDetail,
+		Mode:         mode,
+		SummaryDims:  summaryDims,
 		Columns:      model.QuotaExportColumns(access.Role),
 		Filters:      model.LogExportFilter{StartTimestamp: start, EndTimestamp: end},
 	}

@@ -16,9 +16,9 @@ import (
 )
 
 // 中转错误提示的可配置替换：让客户端看到管理员配置的文案，而不是上游的真实情况
-// （上游分组名、令牌余额、内部报错等）。只作用于"交给客户端"的最后一步与用户侧的
-// 错误日志展示；重试判断、自动禁用、管理员日志仍基于原文。设计见
-// docs/design/relay-error-message-masking.md。
+// （上游分组名、令牌余额、内部报错等）。只作用于"交给客户端"的最后一步与日志展示；
+// 明确命中规则时管理员/员工日志也展示用户文案，重试判断和自动禁用仍基于原文。
+// 设计见 docs/design/relay-error-message-masking.md。
 
 const (
 	relayErrorDisplayConfigName = "relay_error_display_setting"

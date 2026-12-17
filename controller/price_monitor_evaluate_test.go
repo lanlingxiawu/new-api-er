@@ -90,3 +90,77 @@ func TestPriceMonitorScenarioImageCountFromRequestBody(t *testing.T) {
 	require.Equal(t, "unknown", result.Status)
 	require.Nil(t, result.AmountUSD)
 }
+
+func TestPriceMonitorScenarioEvaluatesLegacyTokenWithExplicitLanesAndStaticFixed(t *testing.T) {
+	scenario := priceMonitorScenario{
+		ID:             "cache-legacy",
+		UsageSemantics: "openai",
+		At:             time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		Usage: dto.Usage{
+			PromptTokens:        1000,
+			CompletionTokens:    100,
+			PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 600},
+		},
+	}
+	withCache := PriceMonitorPriceCell{
+		Mode:   priceMonitorModeToken,
+		Input:  floatPointer(2),
+		Output: floatPointer(10),
+		Lanes:  []PriceMonitorPriceLane{{Key: priceMonitorLaneCacheRead, Price: floatPointer(0.5)}},
+	}
+	evaluated := priceMonitorEvaluateCell("source", withCache, scenario)
+	require.Equal(t, "evaluated", evaluated.Status)
+	require.NotNil(t, evaluated.AmountUSD)
+	// (400 * 2 + 600 * 0.5 + 100 * 10) / 1e6 = (800 + 300 + 1000) / 1e6 = 0.0021
+	require.InDelta(t, 0.0021, *evaluated.AmountUSD, 1e-12)
+
+	withoutCache := PriceMonitorPriceCell{
+		Mode:   priceMonitorModeToken,
+		Input:  floatPointer(2),
+		Output: floatPointer(10),
+	}
+	missing := priceMonitorEvaluateCell("source", withoutCache, scenario)
+	require.Equal(t, "unknown", missing.Status)
+
+	staticFixed, ok := priceMonitorCell(map[string]any{
+		"billing_mode": map[string]any{"m": "tiered_expr"},
+		"billing_expr": map[string]any{"m": `tier("request", fixed(0.05))`},
+	}, "m")
+	require.True(t, ok)
+	fixedResult := priceMonitorEvaluateCell("source", staticFixed, priceMonitorScenario{ID: "claude-req", UsageSemantics: "claude", At: scenario.At})
+	require.Equal(t, "evaluated", fixedResult.Status)
+	require.InDelta(t, 0.05, *fixedResult.AmountUSD, 1e-12)
+}
+
+func TestPriceMonitorScenarioClaudeAggregateCacheWriteMatchesExpression(t *testing.T) {
+	scenario := priceMonitorScenario{
+		ID:             "claude-aggregate-write",
+		UsageSemantics: "claude",
+		At:             time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC),
+		Usage: dto.Usage{
+			PromptTokens:        100,
+			CompletionTokens:    10,
+			PromptTokensDetails: dto.InputTokenDetails{CachedCreationTokens: 50},
+		},
+	}
+	legacy := PriceMonitorPriceCell{
+		Mode:   priceMonitorModeToken,
+		Input:  floatPointer(2),
+		Output: floatPointer(10),
+		Lanes:  []PriceMonitorPriceLane{{Key: priceMonitorLaneCacheWrite, Price: floatPointer(5)}},
+	}
+	evaluated := priceMonitorEvaluateCell("source", legacy, scenario)
+	require.Equal(t, "evaluated", evaluated.Status)
+	require.NotNil(t, evaluated.AmountUSD)
+	// 100*2 + 10*10 + 50*5 = 550 quota units. The unsplit cache write is a 5-minute write.
+	require.InDelta(t, 0.00055, *evaluated.AmountUSD, 1e-12)
+
+	expression := PriceMonitorPriceCell{
+		Mode: priceMonitorModeExpression,
+		Expr: `tier("base", p * 2 + c * 10 + cc * 5)`,
+	}
+	matched := priceMonitorEvaluateCell("draft", expression, scenario)
+	require.Equal(t, "evaluated", matched.Status)
+	require.NotNil(t, matched.AmountUSD)
+	require.InDelta(t, 0.00055, *matched.AmountUSD, 1e-12)
+}

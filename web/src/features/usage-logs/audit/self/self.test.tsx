@@ -32,6 +32,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
+import { useSelfSecurityReadStore } from '@/stores/self-security-read-store'
 
 import { SelfSecurity } from '.'
 import { AuditLogs } from '..'
@@ -69,6 +70,8 @@ function renderSelf() {
 afterEach(() => {
   cleanup()
   useAuthStore.getState().auth.reset()
+  useSelfSecurityReadStore.setState({ cursors: {} })
+  localStorage.clear()
   vi.restoreAllMocks()
 })
 
@@ -371,6 +374,172 @@ it.each([
     client.clear()
   }
 )
+
+it('shows and clears personal unread badges only after entering My security', async () => {
+  useAuthStore.setState((state) => ({
+    auth: {
+      ...state.auth,
+      user: { id: 19, username: 'ordinary', role: 1, is_employee: false },
+      session: {
+        sid: 'ordinary-session',
+        current: true,
+        login_method: 'password',
+        ip: '',
+        user_agent: '',
+        created_at: 1,
+        last_active_at: 1,
+        expires_at: 9999999999,
+      },
+    },
+  }))
+  let laterUnread = false
+  const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/audit/self/security/unread-count') {
+      const params = config?.params as { read_alert_id?: number } | undefined
+      if (!params?.read_alert_id) {
+        return {
+          data: {
+            success: true,
+            data: {
+              count: 2,
+              latest: { updated_at: alert.last_seen, alert_id: alert.id },
+            },
+          },
+        }
+      }
+      return {
+        data: {
+          success: true,
+          data:
+            laterUnread && params.read_alert_id === 71
+              ? {
+                  count: 1,
+                  latest: { updated_at: alert.last_seen + 10, alert_id: 72 },
+                }
+              : { count: 0 },
+        },
+      }
+    }
+    return {
+      data: { success: true, data: { items: [alert], next_cursor: '' } },
+    }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogs />
+    </QueryClientProvider>
+  )
+  const unreadTab = await screen.findByRole('tab', {
+    name: 'My security: Unread security alerts: 2',
+  })
+  expect(useSelfSecurityReadStore.getState().cursors[19]).toBeUndefined()
+  await userEvent.click(unreadTab)
+  await screen.findByRole('button', { name: /#71/ })
+  await screen.findByRole('tab', { name: 'My security' })
+  expect(useSelfSecurityReadStore.getState().cursors[19]).toEqual({
+    updatedAt: alert.last_seen,
+    alertId: 71,
+  })
+  expect(
+    get.mock.calls.filter(([url]) => url.endsWith('/unread-count'))
+  ).toHaveLength(2)
+
+  laterUnread = true
+  await act(() =>
+    client.invalidateQueries({
+      queryKey: ['self-security', 19, 'unread-count'],
+    })
+  )
+  await screen.findByRole('tab', {
+    name: 'My security: Unread security alerts: 1',
+  })
+  expect(useSelfSecurityReadStore.getState().cursors[19]?.alertId).toBe(71)
+  await userEvent.click(screen.getByRole('tab', { name: 'Only Mine' }))
+  await userEvent.click(
+    screen.getByRole('tab', { name: 'My security: Unread security alerts: 1' })
+  )
+  await screen.findByRole('tab', { name: 'My security' })
+  expect(useSelfSecurityReadStore.getState().cursors[19]?.alertId).toBe(72)
+  client.clear()
+})
+
+it('keeps alerts unread when the personal list fails and marks them after retry', async () => {
+  useAuthStore.setState((state) => ({
+    auth: {
+      ...state.auth,
+      user: { id: 19, username: 'ordinary', role: 1, is_employee: false },
+      session: {
+        sid: 'ordinary-session',
+        current: true,
+        login_method: 'password',
+        ip: '',
+        user_agent: '',
+        created_at: 1,
+        last_active_at: 1,
+        expires_at: 9999999999,
+      },
+    },
+  }))
+  let listFails = true
+  vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
+    if (url === '/api/audit/self/security/unread-count') {
+      const params = config?.params as { read_alert_id?: number } | undefined
+      return {
+        data: {
+          success: true,
+          data: params?.read_alert_id
+            ? { count: 0 }
+            : {
+                count: 1,
+                latest: { updated_at: alert.last_seen, alert_id: alert.id },
+              },
+        },
+      }
+    }
+    if (listFails) {
+      return { data: { success: false, message: 'unavailable' } }
+    }
+    return {
+      data: { success: true, data: { items: [alert], next_cursor: '' } },
+    }
+  })
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogs />
+    </QueryClientProvider>
+  )
+  await userEvent.click(
+    await screen.findByRole('tab', {
+      name: 'My security: Unread security alerts: 1',
+    })
+  )
+  await screen.findByText('Failed to load audit records')
+  expect(useSelfSecurityReadStore.getState().cursors[19]).toBeUndefined()
+  listFails = false
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByRole('button', { name: /#71/ })
+  await screen.findByRole('tab', { name: 'My security' })
+  expect(useSelfSecurityReadStore.getState().cursors[19]?.alertId).toBe(71)
+  client.clear()
+})
+
+it('keeps read cursors separate by account and never moves them backwards', () => {
+  const store = useSelfSecurityReadStore.getState()
+  store.markRead(19, { updatedAt: 100, alertId: 71 })
+  store.markRead(19, { updatedAt: 100, alertId: 70 })
+  store.markRead(19, { updatedAt: 99, alertId: 99 })
+  store.markRead(20, { updatedAt: 200, alertId: 80 })
+  expect(useSelfSecurityReadStore.getState().cursors).toEqual({
+    19: { updatedAt: 100, alertId: 71 },
+    20: { updatedAt: 200, alertId: 80 },
+  })
+})
 
 it('resets details, cursor, and cached personal data when the signed-in account changes', async () => {
   useAuthStore.getState().auth.setUser({ id: 19, username: 'first', role: 1 })

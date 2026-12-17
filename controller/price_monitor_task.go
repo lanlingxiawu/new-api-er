@@ -193,7 +193,6 @@ func runPriceMonitorCheck(ctx context.Context, startedAt time.Time) {
 	outcomes := resolvePriceMonitorSources(withPriceMonitorSub2APIRun(ctx, sub2apiRun), plans, setting.TimeoutSeconds)
 	sourceOK := 0
 	resolvedEndpoints := make(map[string]string, len(plans))
-	comparableSources := make([]pricingSource, 0, len(plans))
 	matrixSources := make([]pricingSource, 0, len(plans))
 	for _, plan := range plans {
 		name := pricingSourceDisplayName(plan.upstream)
@@ -224,7 +223,6 @@ func runPriceMonitorCheck(ctx context.Context, startedAt time.Time) {
 		source.matchedModels = status.matchedModels
 		if source.status == priceMonitorSourceStatusOK {
 			sourceOK++
-			comparableSources = append(comparableSources, source)
 			// 探测记忆只记自动探测命中的端点；固定端点属于配置，不进记忆（见 priceMonitorEndpointCandidates）。
 			if plan.upstream.ID > 0 && setting.CustomEndpointFor(plan.upstream.ID) == "" && priceMonitorRememberableEndpoint(endpoint) {
 				resolvedEndpoints[strconv.Itoa(plan.upstream.ID)] = endpoint
@@ -253,14 +251,9 @@ func runPriceMonitorCheck(ctx context.Context, startedAt time.Time) {
 	// 从这里开始读平台定价与成本系数；之后发生的改动由保存后的补算覆盖（见 priceMonitorRefreshPending）。
 	priceMonitorRefreshPending.Store(false)
 	applyPriceMonitorChannelCostStatus(channelCosts, model.GetChannelCostRatio, priceMonitorCostRatioConfigured())
-	differences := buildDifferences(getLocalPricingSyncData(), comparableSources)
-	items := buildPriceMonitorItems(differences, marketplaceModels, sourceTypes, sourceModels)
-	sourceHeaders, matrixItems := buildPriceMonitorMatrix(getLocalPricingSyncData(), matrixSources, marketplaceModels, sourceTypes)
-	assignPriceMonitorHeaderChannelIds(sourceHeaders, channelSourceNames)
-	// 亏损判定单独走一遍已构建的矩阵，above_platform 的既有路径完全不受影响。
 	contexts := buildPriceMonitorLossContexts(channels, channelSourceNames, channelCosts)
-	applyPriceMonitorLossVerdicts(sourceHeaders, matrixItems, contexts)
-	applyPriceMonitorRepairFloors(sourceHeaders, matrixItems, contexts)
+	sourceHeaders, matrixItems := buildPriceMonitorMatrixWithLoss(getLocalPricingSyncData(), matrixSources, marketplaceModels, sourceTypes, contexts)
+	assignPriceMonitorHeaderChannelIds(sourceHeaders, channelSourceNames)
 	password, err := generatePriceMonitorPassword(8)
 	if err != nil {
 		setPriceMonitorRuntimeError("failed to create the access password")
@@ -281,11 +274,10 @@ func runPriceMonitorCheck(ctx context.Context, startedAt time.Time) {
 		SourceOK:              sourceOK,
 		SourceError:           len(plans) - sourceOK,
 		ModelCount:            len(matrixItems),
-		ItemCount:             len(items),
+		ItemCount:             countPriceMonitorFlaggedItems(matrixItems),
 		ComparisonModelCounts: comparisonModelCounts,
 		AccessPassword:        password,
 		PasswordExpireAt:      checkedAt.Add(time.Duration(setting.IntervalMinutes) * time.Minute).Unix(),
-		Items:                 items,
 		SourceHeaders:         sourceHeaders,
 		MatrixItems:           matrixItems,
 		MatrixVersion:         priceMonitorMatrixVersion,

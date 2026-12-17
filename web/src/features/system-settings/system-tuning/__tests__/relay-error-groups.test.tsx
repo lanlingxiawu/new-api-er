@@ -131,6 +131,17 @@ function workspace(initial = settings, canEdit = true, groupsAvailable = true) {
   }
 }
 
+it('explains that privileged logs follow replace and edit rules only', async () => {
+  workspace()
+  expect(
+    await screen.findByText(/only when a replace or edit rule matches/)
+  ).toBeInTheDocument()
+  expect(screen.getByText(/you can find that log/)).toBeInTheDocument()
+  expect(
+    screen.queryByText(/always keep the original text/)
+  ).not.toBeInTheDocument()
+})
+
 it('keeps historical selections, saves groups and preserves unsaved edits across a settings refresh', async () => {
   const put = vi
     .spyOn(api, 'put')

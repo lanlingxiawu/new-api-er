@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -30,6 +31,7 @@ type realtimeStreamAccounting struct {
 	delivery   relaycommon.StreamDeliveryEvidence // Fixed-size evidence across settled rounds.
 	usageFinal bool                               // Every accounted round ended with final usage.
 	rounds     int                                // Distinguishes no response from all complete rounds.
+	lastQuota  int                                // 截至上一轮结束时的累计预留额度，用于计算本轮增量额度。
 	last       *relaycommon.StreamOutcome         // 最后一次终止快照，承载底层错误和响应诊断。
 	seen       map[[32]byte]bool                  // 最近 response ID 的定长摘要集，不持有 JSON 子串或任意长原 ID。
 	ids        [128][32]byte                      // 固定 128 个摘要的淘汰环，轮次之间保留、连接之间隔离。
@@ -59,9 +61,9 @@ func (a *realtimeStreamAccounting) remember(id string) bool {
 }
 
 // finishRound 按当前轮次结果选择确认/估算/零用量，累加到账本并补充同一资金会话预留；不执行最终扣款。
-// 参数 c 为连接请求上下文，local 提供本轮已转发输入及已交付音频估算，info 的会话提供已交付文本估算；返回追加预留错误。
+// 参数 c 为连接请求上下文，local 提供本轮已转发输入及已交付音频估算，info 的会话提供已交付文本估算；返回本轮结算用量、增量额度与追加预留错误。
 // 正常后续轮次选用估算时，按 info 中本轮首轮标记和工具配置补入工具定义文本输入；确认用量及异常轮次不追加。
-func (a *realtimeStreamAccounting) finishRound(c *gin.Context, info *relaycommon.RelayInfo, local *dto.RealtimeUsage) error {
+func (a *realtimeStreamAccounting) finishRound(c *gin.Context, info *relaycommon.RelayInfo, local *dto.RealtimeUsage) (*dto.RealtimeUsage, int, error) {
 	snapshot := info.StreamSession.Snapshot()
 	info.SetEstimatePromptTokens(local.InputTokens)
 	// 输入与输出分开构建：文本只取已交付累计估算，音频只取成功写出的音频计量，避免旧 local 遗漏文本后覆盖。
@@ -141,7 +143,23 @@ func (a *realtimeStreamAccounting) finishRound(c *gin.Context, info *relaycommon
 		a.estimated[key] += n
 	}
 	a.last = info.StreamResult
-	return service.ReserveRealtimeStreamUsage(info, a.usage)
+	targetQuota := service.CalculateRealtimeStreamQuota(info, a.usage)
+	if err := service.ReserveRealtimeStreamUsage(info, a.usage); err != nil {
+		return nil, 0, err
+	}
+	roundQuota := max(0, targetQuota-a.lastQuota)
+	a.lastQuota = targetQuota
+	roundUsage := &dto.RealtimeUsage{
+		InputTokens:  selected.PromptTokens,
+		OutputTokens: selected.CompletionTokens,
+		TotalTokens:  selected.TotalTokens,
+	}
+	roundUsage.InputTokenDetails.TextTokens = selected.PromptTokensDetails.TextTokens
+	roundUsage.InputTokenDetails.AudioTokens = selected.PromptTokensDetails.AudioTokens
+	roundUsage.InputTokenDetails.CachedTokens = selected.PromptTokensDetails.CachedTokens
+	roundUsage.OutputTokenDetails.TextTokens = selected.CompletionTokenDetails.TextTokens
+	roundUsage.OutputTokenDetails.AudioTokens = selected.CompletionTokenDetails.AudioTokens
+	return roundUsage, roundQuota, nil
 }
 
 // realtimeStreamRead 传递原始 WS 消息，读取工作者不解析、不计费、不访问可复用 Gin 上下文。
@@ -229,6 +247,57 @@ func managedRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types
 	}
 	clientGone := false
 	var endErr error
+	var writeFailed bool
+	var deliverCurrentServerEvent bool
+	var clientWriteCount int
+	recordWriteError := func(actor string, err error) {
+		if writeFailed {
+			return
+		}
+		writeFailed = true
+		termination.Observe(actor, "write", err)
+		if actor == "downstream" {
+			info.StreamSession.ClientFailed(err)
+			clientGone = true
+		} else {
+			info.StreamSession.EndRead(err)
+		}
+		endErr = err
+		active = true
+	}
+	toClient := func(msg []byte) {
+		if writeFailed {
+			return
+		}
+		_ = info.ClientWs.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if err := info.ClientWs.WriteMessage(websocket.TextMessage, msg); err != nil {
+			recordWriteError("downstream", err)
+			return
+		}
+		clientWriteCount++
+		// 去重与放行后真正发给客户端的帧才计入下游诊断与交付估算。
+		info.StreamDiagnostic.WriteDownstreamPayload(msg)
+		info.StreamSession.CommitDelivery(msg)
+		if !deliverCurrentServerEvent {
+			return
+		}
+		if text := info.StreamSession.TakeDeliveredText(); text != "" {
+			info.StreamSession.AddEstimatedOutput(outputEstimator.Add(info.UpstreamModelName, text))
+		}
+	}
+	toTarget := func(msg []byte) {
+		if writeFailed {
+			return
+		}
+		_ = info.TargetWs.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if err := info.TargetWs.WriteMessage(websocket.TextMessage, msg); err != nil {
+			recordWriteError("upstream", err)
+		}
+	}
+	plugins := requestplugin.NewRealtime(c, info, toClient, toTarget)
+	if plugins != nil {
+		defer plugins.Close(info)
+	}
 loop:
 	for {
 		select {
@@ -295,16 +364,34 @@ loop:
 				break loop
 			}
 			if frame.client {
+				if plugins != nil {
+					patched, dropped := plugins.ClientEvent(event.Type, frame.data)
+					if writeFailed {
+						break loop
+					}
+					if dropped {
+						continue
+					}
+					if patched != nil {
+						var patchedEvent dto.RealtimeEvent
+						if err := common.Unmarshal(patched, &patchedEvent); err != nil {
+							termination.Observe("gateway", "protocol", err)
+							endErr = err
+							info.StreamSession.Fail("response_conversion_error", err)
+							active = true
+							break loop
+						}
+						event = patchedEvent
+						frame.data = patched
+					}
+				}
 				// 部分 session.update 省略/null tools 时保留配置；显式 [] 清空，非空数组替换，其他事件不更新工具。
 				if event.Type == dto.RealtimeEventTypeSessionUpdate && event.Session != nil && event.Session.Tools != nil {
 					info.RealtimeTools = event.Session.Tools
 				}
 				_ = info.TargetWs.SetWriteDeadline(time.Now().Add(15 * time.Second))
 				if err := info.TargetWs.WriteMessage(websocket.TextMessage, frame.data); err != nil {
-					termination.Observe("upstream", "write", err)
-					info.StreamSession.EndRead(err)
-					endErr = err
-					active = true
+					recordWriteError("upstream", err)
 					break loop
 				}
 				text, audio, err := service.CountTokenRealtime(info, event, info.UpstreamModelName)
@@ -365,17 +452,72 @@ loop:
 				// 终止错误另记匹配输入供错误日志使用，可恢复的请求错误不记录。
 				downstream = service.PresentRealtimeErrorEvent(c, frame.data, terminalError)
 			}
-			_ = info.ClientWs.SetWriteDeadline(time.Now().Add(15 * time.Second))
-			if err := info.ClientWs.WriteMessage(websocket.TextMessage, downstream); err != nil {
-				termination.Observe("downstream", "write", err)
-				info.StreamSession.ClientFailed(err)
-				endErr = err
-				clientGone = true
-				active = true
-				break loop
+			isNormalResponseDone := event.Type == dto.RealtimeEventTypeResponseDone && !recoverable && !duplicate && !terminalError
+			clientWriteCount = 0
+			if plugins != nil {
+				if isNormalResponseDone {
+					var reserveErr error
+					deliverCurrentServerEvent = true
+					plugins.ServerDone(downstream, func(stopped bool) (*dto.RealtimeUsage, int) {
+						deliverCurrentServerEvent = false
+						if stopped || info.StreamSession.ReplyStopError() != nil {
+							stopErr := info.StreamSession.ReplyStopError()
+							if stopErr == nil {
+								stopErr = errors.New("stream stopped by reply plugin")
+							}
+							info.StreamSession.FailRelay(relaycommon.StreamEndReasonReplyStopped, stopErr)
+						}
+						roundUsage, roundQuota, err := a.finishRound(c, info, local)
+						if err != nil {
+							reserveErr = err
+							return nil, 0
+						}
+						active = false
+						roundStarted = false
+						return roundUsage, roundQuota
+					})
+					deliverCurrentServerEvent = false
+					if writeFailed {
+						break loop
+					}
+					if reserveErr != nil {
+						endErr = reserveErr
+						info.StreamSession.Fail("settlement_reservation_error", reserveErr)
+						service.WriteStreamTerminalError(c, info, info.StreamSession.Snapshot())
+						active = false
+						break loop
+					}
+					// 先按本轮身份完成估算/确认选量，再进入后续轮次，避免首轮被错误追加工具定义。
+					info.IsFirstRequest = false
+					info.StreamSession.Disable()
+					info.StreamSession = relaycommon.NewStreamSession(types.RelayFormatOpenAIRealtime)
+					info.StreamSession.Termination = termination
+					service.InitStreamReceivedEstimator(info)
+					info.StreamSession.ResponseGate = info.StreamResponseGate // 同一 WS 的后续轮次继承已成功的握手资格。
+					info.StreamSession.BindContext(c.Request.Context())
+					info.StreamSession.BindUpstream(info.TargetWs)
+					info.StreamFinalUsage = nil
+					info.StreamResult = nil
+					local = &dto.RealtimeUsage{}
+					outputEstimator = service.StreamTokenEstimator{}
+					continue
+				}
+				deliverCurrentServerEvent = !recoverable && !duplicate
+				plugins.ServerEvent(event.Type, downstream, nil, 0)
+				deliverCurrentServerEvent = false
+				if writeFailed {
+					break loop
+				}
+			} else {
+				_ = info.ClientWs.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				if err := info.ClientWs.WriteMessage(websocket.TextMessage, downstream); err != nil {
+					recordWriteError("downstream", err)
+					break loop
+				}
+				clientWriteCount++
+				// 去重仅影响用量处理；已实际转发的重复帧也属于下游原始正文。
+				info.StreamDiagnostic.WriteDownstreamPayload(downstream)
 			}
-			// 去重仅影响用量处理；已实际转发的重复帧也属于下游原始正文。
-			info.StreamDiagnostic.WriteDownstreamPayload(downstream)
 			if recoverable {
 				// 未开始回答时的请求错误不虚构失败轮次；活动回答的状态与计量保持。
 				if !roundStarted {
@@ -387,17 +529,19 @@ loop:
 			if duplicate {
 				continue
 			}
-			info.StreamSession.CommitDelivery(frame.data)
-			text := info.StreamSession.TakeDeliveredText()
-			if text != "" {
-				info.StreamSession.AddEstimatedOutput(outputEstimator.Add(info.UpstreamModelName, text))
+			if plugins == nil {
+				info.StreamSession.CommitDelivery(frame.data)
+				text := info.StreamSession.TakeDeliveredText()
+				if text != "" {
+					info.StreamSession.AddEstimatedOutput(outputEstimator.Add(info.UpstreamModelName, text))
+				}
 			}
 			if strings.HasPrefix(event.Type, "response.") {
 				active = true
 				roundStarted = true
 				idleRequestError = false
 			}
-			if event.Type == "response.audio.delta" || event.Type == "response.output_audio.delta" {
+			if (event.Type == "response.audio.delta" || event.Type == "response.output_audio.delta") && clientWriteCount > 0 {
 				// 沿用原音频算法；文本/转写/完整工具参数由交付观察器累计，避免再次逐 delta 相加。
 				if audioErr != nil {
 					termination.Observe("gateway", "protocol", audioErr)
@@ -415,8 +559,8 @@ loop:
 				endErr = state.Err
 				break loop
 			}
-			if event.Type == dto.RealtimeEventTypeResponseDone {
-				if err := a.finishRound(c, info, local); err != nil {
+			if isNormalResponseDone {
+				if _, _, err := a.finishRound(c, info, local); err != nil {
 					endErr = err
 					info.StreamSession.Fail("settlement_reservation_error", err)
 					service.WriteStreamTerminalError(c, info, info.StreamSession.Snapshot())
@@ -446,7 +590,10 @@ loop:
 		if !clientGone && endErr != nil && info.StreamSession.Snapshot().Reason == "" {
 			info.StreamSession.EndRead(endErr)
 		}
-		_ = a.finishRound(c, info, local)
+		if stopErr := info.StreamSession.ReplyStopError(); stopErr != nil && info.StreamSession.Snapshot().Reason == "" {
+			info.StreamSession.FailRelay(relaycommon.StreamEndReasonReplyStopped, stopErr)
+		}
+		_, _, _ = a.finishRound(c, info, local)
 	} else if endErr != nil {
 		// 已有完成轮次且当前无活动轮次：只处理连接终止，避免调用 finishRound 重复累计或预留。
 		snapshot := info.StreamSession.Snapshot()

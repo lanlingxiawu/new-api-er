@@ -12,9 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 分享页（持分享口令的外部人员）不返回保本下限：逐字段保本价与决定它的渠道是内部定价信息。
-func TestPublicPriceMonitorQueryHidesRepairFloor(t *testing.T) {
-	snapshot := applyPriceSnapshotWithFloor("gpt-4o", completionFloor(3, 6))
+// 分享页（持分享口令的外部人员）不返回内部亏损系数、逐项明细、渠道 ID 或原始表达式。
+func TestPublicPriceMonitorQueryHidesInternalFields(t *testing.T) {
+	snapshot := applyPriceTestSnapshot("gpt-4o")
+	snapshot.MatrixItems[0].Prices["channel-a"] = PriceMonitorPriceCell{
+		Mode:             priceMonitorModeToken,
+		Input:            floatPointer(3),
+		Output:           floatPointer(24),
+		Different:        true,
+		Expr:             `tier("std", p * 3 + c * 24) * (header("x-secret") == "1" ? 0.5 : 1)`,
+		LossKinds:        []string{priceMonitorLossKindMeasured},
+		SellFactor:       floatPointer(1),
+		MeasuredFactor:   floatPointer(1.6),
+		ConfiguredFactor: floatPointer(1),
+		UpstreamFactor:   floatPointer(1),
+		LossLines:        []PriceMonitorLossLine{{Key: priceMonitorLossLineOutput, Cost: 24, Sell: 15}},
+	}
 	snapshot.AccessPassword = "share123"
 	snapshot.PasswordExpireAt = time.Now().Add(time.Hour).Unix()
 	useApplyPriceEnv(t, snapshot)
@@ -30,15 +43,9 @@ func TestPublicPriceMonitorQueryHidesRepairFloor(t *testing.T) {
 	body := recorder.Body.String()
 	require.Contains(t, body, `"success":true`, body)
 	assert.Contains(t, body, "gpt-4o")
-	assert.NotContains(t, body, "repair_floor")
-	for _, field := range []string{"sell_factor", "measured_factor", "configured_factor", "upstream_factor", "loss_lines", "channel_id"} {
+	for _, field := range []string{"sell_factor", "measured_factor", "configured_factor", "upstream_factor", "loss_lines", "channel_id", "x-secret", "source_expressions"} {
 		assert.NotContains(t, body, field)
 	}
-
-	// 管理端查询照常带上保本下限。
-	admin := queryPriceMonitorMatrix(snapshot, priceMonitorQuery{Page: 1, PageSize: 20})
-	require.Len(t, admin.Items, 1)
-	assert.NotNil(t, admin.Items[0].RepairFloor)
 }
 
 // The share page shows loss badges but none of the four loss factors: the
@@ -54,7 +61,6 @@ func TestPublicPriceMonitorResultHidesLossFactors(t *testing.T) {
 			Prices: map[string]PriceMonitorPriceCell{
 				"c(1)": {LossKinds: []string{priceMonitorLossKindMeasured}, SellFactor: floatPointer(1), MeasuredFactor: floatPointer(1.8), ConfiguredFactor: floatPointer(1.5), UpstreamFactor: floatPointer(1.5)},
 			},
-			RepairFloor: &PriceMonitorRepairFloor{Mode: priceMonitorModeToken},
 		}},
 	}
 	stripPriceMonitorPublicResult(&result)
@@ -64,7 +70,6 @@ func TestPublicPriceMonitorResultHidesLossFactors(t *testing.T) {
 	assert.Nil(t, cell.MeasuredFactor)
 	assert.Nil(t, cell.ConfiguredFactor)
 	assert.Nil(t, cell.UpstreamFactor)
-	assert.Nil(t, result.Items[0].RepairFloor)
 	assert.Zero(t, result.SourceHeaders[0].ChannelId)
 	assert.Zero(t, result.AvailableSourceHeaders[0].ChannelId)
 }

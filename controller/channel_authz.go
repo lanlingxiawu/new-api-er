@@ -109,6 +109,8 @@ var channelReadOnlyFields = map[string]struct{}{
 
 	// 服务端管理的禁用来源标记与展示字段：客户端传入一律清零/忽略，
 	// 防止伪造「因每日上限被禁用」的状态骗过次日自动恢复。
+	"cost_monitor":              {},
+	"cost_monitor_disabled_at":  {},
 	"daily_limit_disabled_at":   {},
 	"daily_limit_disabled_date": {},
 	"daily_usage":               {},
@@ -139,6 +141,12 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 	}
 	if _, ok := requestData["used_quota"]; ok {
 		channel.UsedQuota = 0
+	}
+	if _, ok := requestData["cost_monitor"]; ok {
+		channel.CostMonitor = nil
+	}
+	if _, ok := requestData["cost_monitor_disabled_at"]; ok {
+		channel.CostMonitorDisabledAt = 0
 	}
 	if _, ok := requestData["daily_limit_disabled_at"]; ok {
 		channel.DailyLimitDisabledAt = 0
@@ -188,4 +196,5 @@ var channelNonSensitiveFields = map[string]struct{}{
 	"channel_info":        {},
 	"multi_key_mode":      {},
 	"cost_ratio":          {},
+	"cost_revision":       {},
 }

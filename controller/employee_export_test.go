@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -161,6 +162,128 @@ func TestEmployeeExportCapabilitiesListSharedTemplates(t *testing.T) {
 	}
 }
 
+func TestEmployeeQuotaExportRequestAndCapabilities(t *testing.T) {
+	employee, customer, usage := employeeControllerExportFixture(t)
+	quota := &model.EmployeeExportTemplate{
+		Name: uniq("employee_quota_tpl"), DataSource: model.LogExportDataQuota, Enabled: true,
+		Columns: []string{"username", "hour", "channel_id", "channel_name", "quota"},
+		Format:  model.LogExportFormatCSVGz, Mode: model.LogExportModeDetail,
+		AllowedFilters: []string{"model_name", "use_group", "channel_id"},
+		Options:        model.LogExportOptions{CSVBOM: true, Header: true, Timezone: "UTC"},
+	}
+	require.NoError(t, model.SaveEmployeeExportTemplate(context.Background(), quota, employee))
+	t.Cleanup(func() { model.DB.Delete(&model.EmployeeExportTemplate{}, quota.Id) })
+	now := time.Now().Unix()
+	body := map[string]any{
+		"data_source": model.LogExportDataQuota, "template_id": quota.Key, "customer_ids": []int{customer},
+		"start_timestamp": now - 60, "end_timestamp": now,
+		"filters": map[string]any{"model_name": " gpt-test ", "use_group": "vip", "channel_id": 0},
+	}
+	ctx, _ := newCtx(t, http.MethodPost, "/api/user/employee/export/jobs", body)
+	job, err := prepareEmployeeExport(asUser(ctx, employee))
+	require.NoError(t, err)
+	require.Equal(t, model.LogExportDataQuota, job.DataSource)
+	require.Equal(t, common.RoleCommonUser, job.CreatorRole)
+	require.Equal(t, quota.Columns, job.Columns)
+	require.Equal(t, "gpt-test", job.QuotaFilters.ModelName)
+	require.Equal(t, "vip", job.QuotaFilters.UseGroup)
+	require.NotNil(t, job.QuotaFilters.ChannelID)
+	require.Zero(t, *job.QuotaFilters.ChannelID)
+	require.Equal(t, []int{customer}, job.EmployeeScope.CustomerIDs)
+	require.Nil(t, job.QuotaFilters.UserID)
+
+	for _, tc := range []struct {
+		name string
+		mut  func(map[string]any)
+	}{
+		{"usage template", func(body map[string]any) { body["template_id"] = usage.Key }},
+		{"log type", func(body map[string]any) { body["type"] = 2 }},
+		{"scope filter", func(body map[string]any) { body["filters"] = map[string]any{"user_id": customer} }},
+		{"usage filter", func(body map[string]any) { body["filters"] = map[string]any{"group": "vip"} }},
+		{"unknown source", func(body map[string]any) { body["data_source"] = "audit" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := map[string]any{
+				"data_source": model.LogExportDataQuota, "template_id": quota.Key, "customer_ids": []int{customer},
+				"start_timestamp": now - 60, "end_timestamp": now,
+			}
+			tc.mut(invalid)
+			ctx, _ := newCtx(t, http.MethodPost, "/api/user/employee/export/jobs", invalid)
+			_, err := prepareEmployeeExport(asUser(ctx, employee))
+			require.Error(t, err)
+		})
+	}
+	body["data_source"] = model.LogExportDataUsage
+	ctx, _ = newCtx(t, http.MethodPost, "/api/user/employee/export/jobs", body)
+	_, err = prepareEmployeeExport(asUser(ctx, employee))
+	require.ErrorIs(t, err, model.ErrEmployeeExportAccess)
+
+	ctx, rec := newCtx(t, http.MethodGet, "/api/user/employee/export/capabilities?data_source=quota", nil)
+	EmployeeExportCapabilities(asUser(ctx, employee))
+	response := decodeResp(t, rec)
+	require.True(t, response.Success)
+	var capabilities struct {
+		Templates []model.EmployeeExportTemplate `json:"templates"`
+		Columns   []logExportColumnDTO           `json:"columns"`
+	}
+	require.NoError(t, common.Unmarshal(response.Data, &capabilities))
+	require.Len(t, capabilities.Templates, 1)
+	require.Equal(t, quota.Key, capabilities.Templates[0].Key)
+	require.True(t, slices.ContainsFunc(capabilities.Columns, func(column logExportColumnDTO) bool { return column.Key == "channel_name" }))
+	require.True(t, slices.ContainsFunc(capabilities.Columns, func(column logExportColumnDTO) bool { return column.Key == "token_id" }))
+	require.True(t, slices.ContainsFunc(capabilities.Columns, func(column logExportColumnDTO) bool { return column.Key == "token_name" }))
+	require.False(t, slices.ContainsFunc(capabilities.Columns, func(column logExportColumnDTO) bool { return column.Key == "node_name" }))
+
+	ctx, rec = newCtx(t, http.MethodGet, "/api/user/employee/export/capabilities", nil)
+	EmployeeExportCapabilities(asUser(ctx, employee))
+	response = decodeResp(t, rec)
+	require.True(t, response.Success)
+	require.NotContains(t, string(response.Data), quota.Name)
+}
+
+func TestEmployeeQuotaTemplateAdminSourceIsolation(t *testing.T) {
+	employeeExportFilterTestDB(t)
+	employee, _, usage := employeeControllerExportFixture(t)
+	quota := &model.EmployeeExportTemplate{
+		Name: uniq("employee_quota_admin"), DataSource: model.LogExportDataQuota, Enabled: true,
+		Columns: model.DefaultEmployeeQuotaExportColumns(), Format: model.LogExportFormatCSVGz, Mode: model.LogExportModeDetail,
+	}
+	require.NoError(t, model.SaveEmployeeExportTemplate(context.Background(), quota, employee))
+	t.Cleanup(func() { model.DB.Delete(&model.EmployeeExportTemplate{}, quota.Id) })
+	for _, tc := range []struct {
+		source string
+		want   string
+		omit   string
+	}{
+		{model.LogExportDataUsage, usage.Key, quota.Key},
+		{model.LogExportDataQuota, quota.Key, usage.Key},
+	} {
+		ctx, rec := newCtx(t, http.MethodGet, "/api/admin/employee-export/templates?data_source="+tc.source, nil)
+		AdminEmployeeExportTemplates(asAdmin(ctx, employee))
+		response := decodeResp(t, rec)
+		require.True(t, response.Success)
+		require.Contains(t, string(response.Data), `"key":"`+tc.want+`"`)
+		require.NotContains(t, string(response.Data), `"key":"`+tc.omit+`"`)
+	}
+	ctx, rec := newCtx(t, http.MethodGet, "/api/admin/employee-export/templates/"+strconv.Itoa(quota.Id)+"?data_source=usage", nil)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(quota.Id)}}
+	AdminEmployeeExportTemplates(asAdmin(ctx, employee))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+
+	quota.DataSource = model.LogExportDataUsage
+	ctx, rec = newCtx(t, http.MethodPut, "/api/admin/employee-export/templates/"+strconv.Itoa(quota.Id), quota)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(quota.Id)}}
+	AdminEmployeeExportTemplates(asAdmin(ctx, employee))
+	require.False(t, decodeResp(t, rec).Success)
+	quota.DataSource = model.LogExportDataQuota
+	ctx, rec = newCtx(t, http.MethodDelete, "/api/admin/employee-export/templates/"+strconv.Itoa(quota.Id)+"?data_source=usage", nil)
+	ctx.Params = gin.Params{{Key: "id", Value: strconv.Itoa(quota.Id)}}
+	AdminEmployeeExportTemplates(asAdmin(ctx, employee))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	_, err := model.LookupEmployeeExportTemplateForSource(context.Background(), quota.Key, model.LogExportDataQuota)
+	require.NoError(t, err)
+}
+
 func TestEmployeeExportDownloadRechecksCustomerTransfer(t *testing.T) {
 	employee, customer, tpl := employeeControllerExportFixture(t)
 	enableRedis(t)
@@ -258,6 +381,58 @@ func TestEmployeeExportOptionsRequireGrantedFilter(t *testing.T) {
 		} else {
 			require.NotContains(t, rec.Body.String(), "permitted-model")
 		}
+	}
+}
+
+func TestEmployeeQuotaExportOptionsUseMetadataWithinCustomerScope(t *testing.T) {
+	employee, customer, usage := employeeControllerExportFixture(t)
+	quota := &model.EmployeeExportTemplate{
+		Name: uniq("employee_quota_options"), DataSource: model.LogExportDataQuota, Enabled: true,
+		Columns: []string{"username", "model_name"}, Format: model.LogExportFormatCSVGz, Mode: model.LogExportModeDetail,
+		AllowedFilters: []string{"model_name", "use_group"},
+	}
+	require.NoError(t, model.SaveEmployeeExportTemplate(context.Background(), quota, employee))
+	t.Cleanup(func() { model.DB.Delete(&model.EmployeeExportTemplate{}, quota.Id) })
+	var customerGroup string
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", customer).Pluck("group", &customerGroup).Error)
+	require.NotEmpty(t, customerGroup)
+	channelIDs := []int{nextTestID(), nextTestID()}
+	abilities := []model.Ability{
+		{Group: customerGroup, Model: "quota-permitted-model", ChannelId: channelIDs[0], Enabled: true},
+		{Group: uniq("quota-outsider-group"), Model: "quota-outsider-model", ChannelId: channelIDs[1], Enabled: true},
+	}
+	require.NoError(t, model.DB.Create(&abilities).Error)
+	t.Cleanup(func() { model.DB.Where("channel_id IN ?", channelIDs).Delete(&model.Ability{}) })
+	at := time.Now().Unix() - 120
+	require.NoError(t, model.AuthorizeEmployeeExport(context.Background(), employee))
+	resolved, err := model.LookupEmployeeExportTemplateForSource(context.Background(), quota.Key, model.LogExportDataQuota)
+	require.NoError(t, err)
+	require.Contains(t, resolved.AllowedFilters, "model_name")
+	_, err = model.ResolveEmployeeExportCustomers(context.Background(), employee, []int{customer}, false)
+	require.NoError(t, err)
+	engine := gin.New()
+	engine.GET("/api/user/employee/export/options", func(c *gin.Context) { asUser(c, employee); GetLogExportFilterOptions(c) })
+	base := "/api/user/employee/export/options?data_source=quota&template_id=" + quota.Key + "&start_timestamp=" + strconv.FormatInt(at-1, 10) + "&end_timestamp=" + strconv.FormatInt(at+1, 10) + "&customer_ids=" + strconv.Itoa(customer)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"&field=model_name", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "quota-permitted-model")
+	require.NotContains(t, rec.Body.String(), "quota-outsider-model")
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, base+"&field=use_group", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), customerGroup)
+	for _, path := range []string{
+		base + "&field=group",
+		base + "&field=model_name&type=2",
+		"/api/user/employee/export/options?data_source=quota&template_id=" + usage.Key + "&field=model_name&start_timestamp=" + strconv.FormatInt(at-1, 10) + "&end_timestamp=" + strconv.FormatInt(at+1, 10) + "&customer_ids=" + strconv.Itoa(customer),
+	} {
+		rec = httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		var response apiResp
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response), path)
+		require.False(t, response.Success, path)
+		require.NotContains(t, rec.Body.String(), "quota-permitted-model")
 	}
 }
 

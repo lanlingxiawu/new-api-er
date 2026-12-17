@@ -38,7 +38,7 @@ func setupChannelCreateTest(t *testing.T) int {
 	model.LOG_DB = database
 	common.SetLogDatabaseType(common.MainDatabaseType())
 	require.NoError(t, database.AutoMigrate(
-		&model.Channel{}, &model.ChannelCreator{}, &model.Ability{}, &model.ChannelCostConfig{},
+		&model.Channel{}, &model.ChannelCreator{}, &model.Ability{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{},
 		&model.User{}, &model.Log{}, &model.AuditLog{},
 		&model.UserChannelExclusion{}, &model.UserChannelExclusionCleanup{},
 	))

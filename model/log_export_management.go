@@ -167,13 +167,19 @@ func (a LogExportAccess) Permissions(job *LogExportJob) (view, operate bool) {
 		return ok, ok
 	}
 	if job.EffectiveDataSource() == LogExportDataQuota {
-		if job.QuotaFilters == nil || job.SelfExport || job.EmployeeScope != nil || job.NeedsSummary() || job.GroupRatioOverride != nil {
-			return false, false
-		}
-		if a.Scope != "quota_admin" || a.Role < common.RoleAdminUser {
+		if job.QuotaFilters == nil || job.SelfExport || job.GroupRatioOverride != nil || ValidateQuotaExportShape(job) != nil {
 			return false, false
 		}
 		if quotaExportHasRootColumn(job.Columns) && (job.CreatorRole < common.RoleRootUser || a.Role < common.RoleRootUser) {
+			return false, false
+		}
+		if a.Scope == "employee" {
+			ok := job.EmployeeScope != nil && job.UserID == a.UserID && len(job.EmployeeScope.CustomerIDs) > 0 &&
+				job.QuotaFilters.UserID == nil && job.QuotaFilters.Username == "" && job.QuotaFilters.TokenID == nil && job.QuotaFilters.NodeName == "" &&
+				!slices.Contains(job.Columns, "node_name")
+			return ok, ok
+		}
+		if a.Scope != "quota_admin" || a.Role < common.RoleAdminUser {
 			return false, false
 		}
 		return true, true
@@ -486,9 +492,19 @@ type LogExportDownloadGrant struct {
 }
 
 func CreateManagedLogExportDownloadToken(jobID string, userID, part int, scope string) (string, error) {
+	return createManagedLogExportDownloadToken(jobID, userID, part, scope, "")
+}
+
+func CreateManagedLogExportDownloadTokenForJob(job *LogExportJob, userID, part int, scope string) (string, error) {
+	return createManagedLogExportDownloadToken(job.JobID, userID, part, scope, job.EffectiveDataSource())
+}
+
+func createManagedLogExportDownloadToken(jobID string, userID, part int, scope, dataSource string) (string, error) {
 	grant := LogExportDownloadGrant{Version: 2, JobID: jobID, UserID: userID, Part: part, Scope: scope}
 	if scope == "quota_admin" {
 		grant.Version, grant.DataSource = 4, LogExportDataQuota
+	} else if scope == "employee" && dataSource == LogExportDataQuota {
+		grant.Version, grant.DataSource = 5, LogExportDataQuota
 	} else if strings.HasPrefix(scope, "audit_") {
 		grant.Version, grant.DataSource = 3, LogExportDataAudit
 	}
@@ -518,6 +534,7 @@ func ConsumeManagedLogExportDownloadToken(token string) (*LogExportDownloadGrant
 		valid := grant.Version == 2 && grant.DataSource == "" && slices.Contains([]string{"admin", "self", "employee", "usage_admin", "usage_self"}, grant.Scope)
 		valid = valid || grant.Version == 3 && grant.DataSource == LogExportDataAudit && slices.Contains([]string{"audit_admin", "audit_self"}, grant.Scope)
 		valid = valid || grant.Version == 4 && grant.DataSource == LogExportDataQuota && grant.Scope == "quota_admin"
+		valid = valid || grant.Version == 5 && grant.DataSource == LogExportDataQuota && grant.Scope == "employee"
 		if !valid || grant.UserID <= 0 || grant.Part < 0 {
 			return nil, ErrEmployeeExportAccess
 		}
@@ -545,6 +562,9 @@ func (g *LogExportDownloadGrant) MatchesSource(job *LogExportJob) bool {
 	}
 	if g.Version == 4 {
 		return g.DataSource == LogExportDataQuota && job.EffectiveDataSource() == LogExportDataQuota && g.Scope == "quota_admin" && !job.SelfExport
+	}
+	if g.Version == 5 {
+		return g.DataSource == LogExportDataQuota && job.EffectiveDataSource() == LogExportDataQuota && g.Scope == "employee" && !job.SelfExport && job.EmployeeScope != nil
 	}
 	return g.Version == 3 && g.DataSource == LogExportDataAudit && job.EffectiveDataSource() == LogExportDataAudit &&
 		((g.Scope == "audit_self" && job.SelfExport) || (g.Scope == "audit_admin" && !job.SelfExport))

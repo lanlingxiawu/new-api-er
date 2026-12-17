@@ -370,7 +370,15 @@ func Evaluate(e model.SecurityEvent, history []model.SecurityEvent, cfg operatio
 		}
 	}
 	if e.Action == "auth.session_refresh_reuse" {
-		out = append(out, model.SecurityFinding{Rule: "session_reuse", SubjectRef: e.SubjectRef, Severity: 3, Count: 1})
+		count := 1
+		for _, h := range history {
+			if h.EventID != e.EventID && h.At >= e.At-300 && h.At <= e.At && h.Action == e.Action && h.SubjectRef == e.SubjectRef && h.ActorID == e.ActorID && h.ActorRole == e.ActorRole && h.Visibility == e.Visibility {
+				count++
+			}
+		}
+		if count >= 2 {
+			out = append(out, model.SecurityFinding{Rule: "session_reuse", SubjectRef: e.SubjectRef, Severity: 3, Count: count})
+		}
 	}
 	return out
 }

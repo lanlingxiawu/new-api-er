@@ -185,6 +185,7 @@ func TestMain(m *testing.M) {
 		&UserExtension{},
 		&EmployeeProfile{},
 		&ChannelCostConfig{},
+		&ChannelCostMonitor{},
 		&EmployeeCommissionLog{},
 		&ConsumptionCost{},
 		&FinancialDetailTombstone{},

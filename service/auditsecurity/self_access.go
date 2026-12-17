@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -33,6 +34,16 @@ type SelfSecurityFilter struct {
 	UserID     int
 	Start, End int64
 	Cursor     string
+}
+
+type SelfSecurityReadCursor struct {
+	UpdatedAt int64 `json:"updated_at"`
+	AlertID   int64 `json:"alert_id"`
+}
+
+type SelfSecurityUnreadCount struct {
+	Count  int                     `json:"count"`
+	Latest *SelfSecurityReadCursor `json:"latest,omitempty"`
 }
 
 type selfSecurityCursor struct {
@@ -77,6 +88,47 @@ func ListSelfSecurityAlerts(ctx context.Context, db *gorm.DB, f SelfSecurityFilt
 		page.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return page, nil
+}
+
+func CountSelfSecurityAlerts(ctx context.Context, db *gorm.DB, userID int, read SelfSecurityReadCursor) (SelfSecurityUnreadCount, error) {
+	result := SelfSecurityUnreadCount{}
+	if userID <= 0 || (read.UpdatedAt == 0) != (read.AlertID == 0) || read.UpdatedAt < 0 || read.AlertID < 0 {
+		return result, ErrSelfSecurityParams
+	}
+	start := int64(1)
+	if read.UpdatedAt > 0 {
+		start = read.UpdatedAt
+	}
+	end := time.Now().Unix()
+	position := model.CustomerAuditPosition{}
+	seen := make(map[int64]struct{})
+	for {
+		rows, err := queryAccountAlertRecordsAt(ctx, db, []int{userID}, start, end, position, true, "", "updated_at")
+		if err != nil {
+			return SelfSecurityUnreadCount{}, err
+		}
+		for _, row := range rows {
+			if read.UpdatedAt > 0 && (row.UpdatedAt < read.UpdatedAt || row.UpdatedAt == read.UpdatedAt && row.ID <= read.AlertID) {
+				continue
+			}
+			if _, exists := seen[row.ID]; exists {
+				continue
+			}
+			seen[row.ID] = struct{}{}
+			if result.Latest == nil {
+				result.Latest = &SelfSecurityReadCursor{UpdatedAt: row.UpdatedAt, AlertID: row.ID}
+			}
+			result.Count++
+			if result.Count == 100 {
+				return result, nil
+			}
+		}
+		if len(rows) <= model.CustomerAuditPageSize {
+			return result, nil
+		}
+		last := rows[len(rows)-1]
+		position.At, position.ID = last.UpdatedAt, last.ID
+	}
 }
 
 type SelfSecurityEvent struct {

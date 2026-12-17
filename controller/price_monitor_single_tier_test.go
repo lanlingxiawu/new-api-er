@@ -115,12 +115,9 @@ func TestPriceMonitorSingleTierChannelJoinsLossDetectionAndFloors(t *testing.T) 
 	}}}
 	contexts := priceMonitorLossContexts(0.7, 0.5)
 	applyPriceMonitorLossVerdicts(headers, items, contexts)
-	applyPriceMonitorRepairFloors(headers, items, contexts)
 
 	flagged := items[0].Prices["channel-a"]
 	assert.Equal(t, []string{priceMonitorLossKindMeasured}, flagged.LossKinds)
-	require.NotNil(t, items[0].RepairFloor)
-	assert.InDelta(t, 0.85/0.7/2, items[0].RepairFloor.Fields["model_ratio"], 1e-9)
 
 	pricier := singleTierCell(t, `tier("base", p * 3 + c * 2)`)
 	markPriceMonitorDifferences(platform, &pricier)
@@ -203,21 +200,9 @@ func TestPriceMonitor1hCacheWriteLossFoldsIntoCreateCacheRatio(t *testing.T) {
 	}}}
 	contexts := priceMonitorLossContexts(1.0, 0.5)
 	applyPriceMonitorLossVerdicts(headers, items, contexts)
-	applyPriceMonitorRepairFloors(headers, items, contexts)
 
 	flagged := items[0].Prices["channel-a"]
 	require.Equal(t, []string{priceMonitorLossKindMeasured}, flagged.LossKinds)
 	require.NotNil(t, flagged.MeasuredFactor)
 	assert.InDelta(t, 1.5, *flagged.MeasuredFactor, 1e-9)
-
-	// 5 分钟写入价要抬到 3 / 1.6 = 1.875，input 仍是 1 → create_cache_ratio = 1.875。
-	floor := items[0].RepairFloor
-	require.NotNil(t, floor)
-	assert.InDelta(t, 1.875, floor.Fields["create_cache_ratio"], 1e-9)
-	assert.InDelta(t, 1.875, floor.Display["create_cache_ratio"], 1e-9)
-	assert.Equal(t, "channel-a", floor.Binding["create_cache_ratio"])
-
-	factor, ok := priceMonitorMeasuredFactor(repairedCell(floor), channel)
-	require.True(t, ok)
-	assert.LessOrEqual(t, factor, 1.0+1e-9, "the breakeven floor must clear the 1h cache write loss")
 }

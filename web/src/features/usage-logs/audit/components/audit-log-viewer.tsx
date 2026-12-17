@@ -218,12 +218,19 @@ export function AuditLogViewer(props: {
       className='flex h-full min-h-0 flex-col'
       onKeyDown={(event) => {
         if (
-          event.key === 'Enter' &&
-          event.target instanceof HTMLInputElement &&
-          event.target.getAttribute('role') !== 'combobox'
+          event.key !== 'Enter' ||
+          !(event.target instanceof HTMLInputElement) ||
+          event.target.getAttribute('role') === 'combobox'
         ) {
-          search()
+          return
         }
+        // Portaled dialogs stay in this React tree, so Enter would apply the
+        // list draft. The mobile filter drawer is that list form.
+        const popup = event.target.closest('[role="dialog"]')
+        if (popup && popup.getAttribute('data-slot') !== 'drawer-content') {
+          return
+        }
+        search()
       }}
     >
       <DataTablePage
@@ -256,6 +263,9 @@ export function AuditLogViewer(props: {
                   scope={props.scope}
                   params={exportParams}
                   canQuery={canQuery}
+                  accessOnly={props.accessOnly}
+                  currentTokenRef={props.currentTokenRef}
+                  initialTokenScope={appliedTokenScope}
                   onAccessDenied={props.onAccessDenied}
                 />
               }

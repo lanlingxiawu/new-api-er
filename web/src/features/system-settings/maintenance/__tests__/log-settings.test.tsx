@@ -184,6 +184,9 @@ test('log maintenance audit cleanup confirms its global scope, uses the existing
       /including records outside the current filters/
     )
   ).toBeVisible()
+  expect(
+    within(confirmation).getByText(/Balance changes, top-ups/)
+  ).toBeVisible()
   await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }))
   expect(api.post).not.toHaveBeenCalled()
   await user.click(clean)
@@ -389,6 +392,9 @@ test('the page separates recording settings and cleanup tools into two tabs and 
   expect(
     within(recording).getByRole('switch', { name: 'Record quota usage' })
   ).toBeVisible()
+  expect(
+    screen.getByText(/Balance and top-up records are always kept/)
+  ).toBeVisible()
   const search = screen.getByRole('group', { name: 'Log search and export' })
   expect(
     within(search).getByRole('switch', { name: 'Allow users to export logs' })
@@ -448,6 +454,11 @@ test('confirming a history cleanup starts the task and shows its progress in tha
   const cleanup = screen.getByRole('group', { name: 'Clean history logs' })
 
   await user.click(within(cleanup).getByRole('button', { name: 'Clean logs' }))
+  expect(
+    within(await screen.findByRole('alertdialog')).getByText(
+      /except top-up records/
+    )
+  ).toBeVisible()
   await user.click(
     within(await screen.findByRole('alertdialog')).getByRole('button', {
       name: 'Delete logs',

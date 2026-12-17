@@ -262,3 +262,35 @@ func TestPATChannelTargetEvidenceIsBounded(t *testing.T) {
 		require.NotContains(t, e.Facts, "must-not-copy")
 	}
 }
+
+func TestSessionReuseRequiresTwoDistinctEvents(t *testing.T) {
+	cfg := operation_setting.DefaultAuditSecuritySetting()
+	current := model.SecurityEvent{EventID: "current", RequestID: "current", At: 1200, Action: "auth.session_refresh_reuse", SubjectRef: "account:target", Visibility: common.RoleRootUser}
+	require.Empty(t, Evaluate(current, nil, cfg), "one possibly expired credential must not create an alert")
+
+	duplicate := current
+	require.Empty(t, Evaluate(current, []model.SecurityEvent{duplicate}, cfg), "the same request must count only once")
+
+	for _, history := range []model.SecurityEvent{
+		{EventID: "other-action", RequestID: "other-action", At: 1100, Action: "auth.access_denied", SubjectRef: current.SubjectRef, Visibility: current.Visibility},
+		{EventID: "other-account", RequestID: "other-account", At: 1100, Action: current.Action, SubjectRef: "account:other", Visibility: current.Visibility},
+		{EventID: "other-actor", RequestID: "other-actor", At: 1100, Action: current.Action, SubjectRef: current.SubjectRef, ActorID: 1, Visibility: current.Visibility},
+		{EventID: "other-role", RequestID: "other-role", At: 1100, Action: current.Action, SubjectRef: current.SubjectRef, ActorRole: 1, Visibility: current.Visibility},
+		{EventID: "outside-window", RequestID: "outside-window", At: 899, Action: current.Action, SubjectRef: current.SubjectRef, Visibility: current.Visibility},
+		{EventID: "future", RequestID: "future", At: 1201, Action: current.Action, SubjectRef: current.SubjectRef, Visibility: current.Visibility},
+	} {
+		require.Empty(t, Evaluate(current, []model.SecurityEvent{history}, cfg), history.EventID)
+	}
+
+	first := model.SecurityEvent{EventID: "first", RequestID: "first", At: 900, Action: current.Action, SubjectRef: current.SubjectRef, Visibility: current.Visibility}
+	findings := Evaluate(current, []model.SecurityEvent{first}, cfg)
+	require.Len(t, findings, 1, "the window boundary is inclusive")
+	require.Equal(t, "session_reuse", findings[0].Rule)
+	require.Equal(t, 2, findings[0].Count)
+
+	second := first
+	second.EventID, second.RequestID, second.At = "second", "second", 1000
+	findings = Evaluate(current, []model.SecurityEvent{first, second}, cfg)
+	require.Len(t, findings, 1)
+	require.Equal(t, 3, findings[0].Count)
+}

@@ -39,7 +39,11 @@ import {
   mergeQuotaTaskListFilters,
   quotaTaskListFilters,
 } from './task-list-filters'
-import type { AnomalyFilters, ExportJobListFilters } from './types'
+import type {
+  AnomalyFilters,
+  ExportJobListFilters,
+  SummaryDimension,
+} from './types'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 
@@ -55,6 +59,8 @@ export function LogExportCenter(props: { self?: boolean }) {
   const user = useAuthStore((state) => state.auth.user)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [maxRangeSec, setMaxRangeSec] = useState<number>()
+  const [summaryDimensions, setSummaryDimensions] =
+    useState<SummaryDimension[]>()
   const search = route.useSearch()
   const navigate = route.useNavigate()
   const filters: ExportJobListFilters = search.exportFilters ?? {}
@@ -164,17 +170,18 @@ export function LogExportCenter(props: { self?: boolean }) {
               disabled={unavailable}
               onClick={() => {
                 setMaxRangeSec(data?.max_range_sec)
+                setSummaryDimensions(data?.summary_dimensions)
                 setSheetOpen(true)
               }}
             >
               <Plus data-icon='inline-start' />
               {t('New Export')}
             </Button>
-            {active === 'usage' &&
-              !props.self &&
-              canViewAdminMenu(user, 'employees') && (
-                <EmployeeTemplateManager />
-              )}
+            {!props.self && canViewAdminMenu(user, 'employees') && (
+              <EmployeeTemplateManager
+                initialSource={active === 'quota' ? 'quota' : 'usage'}
+              />
+            )}
           </>
         )}
       />
@@ -190,6 +197,7 @@ export function LogExportCenter(props: { self?: boolean }) {
           open={sheetOpen}
           onOpenChange={setSheetOpen}
           maxRangeSec={maxRangeSec}
+          summaryDimensions={summaryDimensions}
         />
       )}
       {!props.self && active !== 'quota' && (

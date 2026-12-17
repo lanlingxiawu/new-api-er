@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
@@ -91,6 +92,29 @@ func TestEmployeeExportTroubleshootingFilters(t *testing.T) {
 	require.NoError(t, common.UnmarshalJsonStr(`{"filters":{"charged":true}}`, &req))
 	_, err := buildEmployeeExportFilter(req.Filters, []string{"model_name"})
 	require.ErrorIs(t, err, model.ErrEmployeeExportInvalid)
+}
+
+func TestEmployeeQuotaExportFilter(t *testing.T) {
+	allowed := []string{"model_name", "use_group", "channel_id"}
+	filter, err := buildEmployeeQuotaExportFilter(map[string]json.RawMessage{
+		"model_name": json.RawMessage(`" gpt-test "`),
+		"use_group":  json.RawMessage(`"vip"`),
+		"channel_id": json.RawMessage(`0`),
+	}, allowed)
+	require.NoError(t, err)
+	require.Equal(t, "gpt-test", filter.ModelName)
+	require.Equal(t, "vip", filter.UseGroup)
+	require.NotNil(t, filter.ChannelID)
+	require.Zero(t, *filter.ChannelID)
+	for _, body := range []string{
+		`{"user_id":1}`, `{"username":"alice"}`, `{"token_id":1}`, `{"node_name":"node"}`,
+		`{"group":"vip"}`, `{"channel_id":-1}`, `{"channel_id":1.5}`, `{"model_name":null}`,
+	} {
+		var values map[string]json.RawMessage
+		require.NoError(t, common.UnmarshalJsonStr(body, &values))
+		_, err := buildEmployeeQuotaExportFilter(values, allowed)
+		require.ErrorIs(t, err, model.ErrEmployeeExportInvalid, body)
+	}
 }
 
 func TestEmployeeExportTroubleshootingFilterLimits(t *testing.T) {
@@ -306,6 +330,98 @@ func TestEmployeeExportLogTypeEstimateAndDownload(t *testing.T) {
 		}
 		require.ElementsMatch(t, tc.want, values, path)
 	}
+}
+
+func TestEmployeeQuotaExportCreateDownloadAndRevoke(t *testing.T) {
+	employeeExportFilterTestDB(t)
+	exportManagementFixture(t)
+	employee, customer, _ := employeeControllerExportFixture(t)
+	outsider := mkUser(t, nil)
+	require.NoError(t, model.DB.AutoMigrate(&model.QuotaData{}, &model.Channel{}))
+	require.NoError(t, model.LOG_DB.AutoMigrate(&model.AuditLog{}))
+	channel := &model.Channel{Type: 1, Key: uniq("quota-channel-key"), Name: "quota-channel-name", Status: common.ChannelStatusEnabled, Models: "gpt-test", Group: "default"}
+	require.NoError(t, model.DB.Create(channel).Error)
+	t.Cleanup(func() { model.DB.Delete(&model.Channel{}, channel.Id) })
+	tpl := &model.EmployeeExportTemplate{
+		Name: uniq("employee_quota_download"), DataSource: model.LogExportDataQuota, Enabled: true,
+		Columns: []string{"username", "user_id", "channel_id", "channel_name", "quota"},
+		Format:  model.LogExportFormatCSVGz, Mode: model.LogExportModeDetail,
+		AllowedFilters: []string{"model_name"}, Options: model.LogExportOptions{Header: true, Timezone: "UTC"},
+	}
+	require.NoError(t, model.SaveEmployeeExportTemplate(context.Background(), tpl, employee))
+	t.Cleanup(func() { model.DB.Delete(&model.EmployeeExportTemplate{}, tpl.Id) })
+	withExportSetting(t, func(s *operation_setting.LogExportSetting) {
+		s.BatchSleepMs, s.CPUSoftLimit, s.CPUHardLimit = 0, 99, 100
+		s.MaxRowsPerSec, s.BatchSize = 100000, 100
+		s.OffpeakOnly, s.MinFreeDiskMB = false, 0
+	})
+	originalQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = originalQuotaPerUnit })
+	at := time.Now().Unix() - 120
+	for _, row := range []model.QuotaData{
+		{UserID: customer, Username: "customer", ModelName: "quota-download-model", CreatedAt: at, ChannelID: channel.Id, Quota: 500000},
+		{UserID: outsider.Id, Username: "outsider", ModelName: "quota-download-model", CreatedAt: at, ChannelID: channel.Id, Quota: 9000000},
+	} {
+		require.NoError(t, model.DB.Table("quota_data").Create(&row).Error)
+		t.Cleanup(func() { model.DB.Table("quota_data").Delete(&model.QuotaData{}, row.Id) })
+	}
+	body := map[string]any{
+		"data_source": model.LogExportDataQuota, "template_id": tpl.Key, "customer_ids": []int{customer},
+		"start_timestamp": at - 60, "end_timestamp": at + 60, "filters": map[string]any{"model_name": "quota-download-model"},
+	}
+	model.ClearLogExportCooldown(employee)
+	ctx, rec := newCtx(t, http.MethodPost, "/api/user/employee/export/jobs", body)
+	EmployeeCreateExport(asUser(ctx, employee))
+	response := decodeResp(t, rec)
+	require.True(t, response.Success, rec.Body.String())
+	var created struct {
+		JobID string `json:"job_id"`
+	}
+	require.NoError(t, common.Unmarshal(response.Data, &created))
+	cleanupExportJob(t, created.JobID)
+	var job *model.LogExportJob
+	require.Eventually(t, func() bool {
+		var err error
+		job, err = model.GetLogExportJob(created.JobID)
+		return err == nil && job != nil && job.IsTerminal()
+	}, 15*time.Second, 20*time.Millisecond)
+	require.Equal(t, model.LogExportStatusReady, job.Status, job.Error)
+	require.EqualValues(t, 1, job.RowCount)
+
+	ctx, rec = newCtx(t, http.MethodGet, "/api/user/employee/export/jobs/"+job.JobID+"/download-url", nil)
+	ctx.Params = gin.Params{{Key: "job_id", Value: job.JobID}}
+	GetLogExportDownloadURL(asUser(ctx, employee))
+	response = decodeResp(t, rec)
+	require.True(t, response.Success, rec.Body.String())
+	var download struct {
+		URL string `json:"url"`
+	}
+	require.NoError(t, common.Unmarshal(response.Data, &download))
+	token := strings.TrimPrefix(download.URL, "/dl/log-export/")
+	ctx, rec = newCtx(t, http.MethodGet, download.URL, nil)
+	ctx.Params = gin.Params{{Key: "token", Value: token}}
+	DownloadLogExport(ctx)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	compressed, err := gzip.NewReader(rec.Body)
+	require.NoError(t, err)
+	records, err := csv.NewReader(compressed).ReadAll()
+	require.NoError(t, err)
+	require.NoError(t, compressed.Close())
+	require.Equal(t, [][]string{
+		{"用户名", "用户 ID", "渠道 ID", "渠道名称", "消耗额度（美元）"},
+		{"customer", strconv.Itoa(customer), strconv.Itoa(channel.Id), "quota-channel-name", "1"},
+	}, records)
+
+	require.NoError(t, model.DB.Model(&model.EmployeeExportTemplate{}).Where("id = ?", tpl.Id).Update("enabled", false).Error)
+	ctx, rec = newCtx(t, http.MethodGet, "/api/user/employee/export/jobs/"+job.JobID+"/download-url", nil)
+	ctx.Params = gin.Params{{Key: "job_id", Value: job.JobID}}
+	GetLogExportDownloadURL(asUser(ctx, employee))
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	ctx, rec = newCtx(t, http.MethodGet, download.URL, nil)
+	ctx.Params = gin.Params{{Key: "token", Value: token}}
+	DownloadLogExport(ctx)
+	require.Equal(t, http.StatusForbidden, rec.Code)
 }
 
 func employeeSummaryDetails(t *testing.T, r io.Reader) [][]string {

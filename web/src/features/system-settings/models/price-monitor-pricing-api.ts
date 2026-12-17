@@ -53,6 +53,13 @@ export type MonitorScenarioResults = {
       source_key: string
       status: string
       amount_usd?: number
+      effective_amount_usd?: number
+      draft_effective_usd?: number
+      platform_effective_usd?: number
+      sell_factor?: number
+      upstream_factor?: number
+      upstream_factor_known?: boolean
+      loss?: boolean
       matched_rules?: string
       reason?: string
     }[]

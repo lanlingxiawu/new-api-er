@@ -253,10 +253,12 @@ import {
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { UpstreamModelSelection } from '../upstream-model-selection'
+import { CardHeading } from './card-heading'
 import {
   ChannelConfiguration,
   ChannelConfigurationStatusIndicator,
 } from './channel-configuration'
+import { ChannelCostMonitorSection } from './channel-cost-monitor-section'
 import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
@@ -457,29 +459,6 @@ function channelConfigurationBlockClassName(
     status === 'configured' && 'border-primary/35 border-l-2 pl-3',
     status === 'error' && 'border-destructive/50 border-l-2 pl-3',
     className
-  )
-}
-
-function CardHeading(props: {
-  title: string
-  icon?: ReactNode
-  iconTone?: IconBadgeTone
-  status?: ChannelConfigurationStatus
-}) {
-  return (
-    <div className='flex items-center gap-3'>
-      {props.icon && (
-        <IconBadge tone={props.iconTone} size='md'>
-          {props.icon}
-        </IconBadge>
-      )}
-      <h3 className='min-w-0 flex-1 text-sm font-semibold tracking-tight'>
-        {props.title}
-      </h3>
-      {props.status && (
-        <ChannelConfigurationStatusIndicator status={props.status} />
-      )}
-    </div>
   )
 }
 
@@ -1125,8 +1104,16 @@ export function ChannelMutateDrawer({
     ),
     ['account_balance_url', 'account_balance_token', 'account_balance_user_id']
   )
+  const costMonitorState = channelData?.data?.cost_monitor?.state
+  const costMonitorStatus =
+    costMonitorState === 'error' || costMonitorState === 'tripped'
+      ? 'error'
+      : getLocalBlockStatus(
+          Boolean(channelData?.data?.cost_monitor?.enabled),
+          []
+        )
   const configurationSectionStatuses = { ...configuration.sections }
-  for (const status of [dailyLimitStatus, accountBalanceStatus]) {
+  for (const status of [dailyLimitStatus, accountBalanceStatus, costMonitorStatus]) {
     if (
       status === 'error' ||
       (status === 'configured' && configurationSectionStatuses.other === 'idle')
@@ -1855,7 +1842,7 @@ export function ChannelMutateDrawer({
   }, [])
 
   const channelMutation = useChannelMutateForm({
-    currentRow: activeRow,
+    currentRow: channelData?.data ?? activeRow,
     isEditing,
     isMultiKeyChannel,
     onSuccess: handleSuccess,
@@ -3011,6 +2998,13 @@ export function ChannelMutateDrawer({
                   'Enter the upstream cost or proxy station ratio as a multiplier for cost, profit, and employee commission; 0 means zero cost, 0.6 means cost is 0.6x.'
                 )}
               </FormDescription>
+              {isEditing && channelData?.data?.cost_monitor?.enabled && (
+                <FormDescription>
+                  {t(
+                    'Manually editing the cost locks it and stops automatic cost updates.'
+                  )}
+                </FormDescription>
+              )}
               <FormMessage />
             </FormItem>
           )}
@@ -5571,6 +5565,18 @@ export function ChannelMutateDrawer({
         }
         other={
           <>
+            {isEditing && channelData?.data && (
+              <ChannelCostMonitorSection
+                key={`${channelData.data.id}:${channelData.data.cost_monitor?.updated_at ?? 0}`}
+                channel={channelData.data}
+                disabled={sensitiveLocked}
+                status={costMonitorStatus}
+                className={channelConfigurationBlockClassName(
+                  costMonitorStatus,
+                  'space-y-4'
+                )}
+              />
+            )}
             {dailyLimitFields}
             <div
               role='group'

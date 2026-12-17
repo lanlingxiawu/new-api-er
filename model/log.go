@@ -178,6 +178,7 @@ func maskProjectedLogForUser(log *Log, streamInput *operation_setting.RelayError
 // FormatAdminLogs removes root-only diagnostics while retaining operational
 // admin_info. Root callers must not pass their results through this formatter.
 func FormatAdminLogs(logs []*Log) {
+	maskMatchedErrorLogContents(logs)
 	for i := range logs {
 		logs[i].Other = formatLogOtherJSON(logs[i].Other, logOtherVisibilityAdmin)
 	}
@@ -186,6 +187,7 @@ func FormatAdminLogs(logs []*Log) {
 // FormatRootLogs normalizes legacy metadata into the current scoped shape
 // without removing root-only diagnostics.
 func FormatRootLogs(logs []*Log) {
+	maskMatchedErrorLogContents(logs)
 	for i := range logs {
 		logs[i].Other = formatLogOtherJSON(logs[i].Other, logOtherVisibilityRoot)
 	}
@@ -931,8 +933,8 @@ func applyEmployeeCustomerLogFilters(tx *gorm.DB, filter EmployeeCustomerLogFilt
 // customer logs removes: the channel name (error logs written before it left
 // other still carry it) and the root-only and audit scopes. admin_info stays:
 // the employee log page shows the admin fields (retry chain, channel affinity,
-// multi-key index), and employees read errors unmasked by design, which
-// admin_info.stream_error* only repeats.
+// multi-key index). A matched rule changes only the displayed content, not these
+// diagnostic fields.
 var employeeHiddenLogOtherKeys = []string{"channel_name", logOtherRootInfoKey, logOtherAuditInfoKey}
 
 // employeeHiddenAdminInfoKeys are admin_info keys the employee view removes
@@ -949,6 +951,7 @@ var employeeHiddenLogOtherMarkers = append(append([]string{}, employeeHiddenLogO
 // 平台成本字段（timeout_absorbed）与渠道名称（channel_name）。
 // 其余 other 值保持原始 JSON；无须去掉任何键时 other 原样返回，无法解析且含这些键时返回 {}。
 func formatEmployeeLogs(logs []*Log) {
+	maskMatchedErrorLogContents(logs)
 	for i := range logs {
 		logs[i].ChannelName = ""
 		hidden := false
@@ -1237,9 +1240,20 @@ func SumUsedToken(logType int, startTimestamp int64, endTimestamp int64, modelNa
 	return token
 }
 
+// oldLogCleanupQuery deletes every old logs row except type=LogTypeTopup.
+// A NULL type is treated as unknown and remains deletable.
+func oldLogCleanupQuery(dialect string, targetTimestamp int64) (string, []any) {
+	column := "`type`"
+	if dialect == "postgres" {
+		column = `"type"`
+	}
+	return "created_at < ? AND COALESCE(" + column + ", 0) <> ?", []any{targetTimestamp, LogTypeTopup}
+}
+
 func CountOldLog(ctx context.Context, targetTimestamp int64) (int64, error) {
+	clause, args := oldLogCleanupQuery(LOG_DB.Dialector.Name(), targetTimestamp)
 	var total int64
-	if err := LOG_DB.WithContext(ctx).Model(&Log{}).Where("created_at < ?", targetTimestamp).Count(&total).Error; err != nil {
+	if err := LOG_DB.WithContext(ctx).Model(&Log{}).Where(clause, args...).Count(&total).Error; err != nil {
 		return 0, err
 	}
 	return total, nil
@@ -1265,9 +1279,10 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 		if total == 0 {
 			return 0, nil
 		}
+		clause, args := oldLogCleanupQuery(LOG_DB.Dialector.Name(), targetTimestamp)
 		if err := LOG_DB.WithContext(ctx).Exec(
-			"ALTER TABLE logs DELETE WHERE created_at < ? SETTINGS mutations_sync = 1",
-			targetTimestamp,
+			"ALTER TABLE logs DELETE WHERE "+clause+" SETTINGS mutations_sync = 1",
+			args...,
 		).Error; err != nil {
 			return 0, err
 		}
@@ -1278,9 +1293,10 @@ func DeleteOldLogBatch(ctx context.Context, targetTimestamp int64, limit int) (i
 	// 与默认编译的 SQLite 都会静默丢掉这个 LIMIT，一条语句就把整段区间删空，
 	// 并长时间持有事务与连接——而这条连接池正是消费日志异步管线在用的
 	// （Rule 0 / Rule 2）。取主键的排序跟索引 idx_created_at_id 一致。
+	clause, args := oldLogCleanupQuery(LOG_DB.Dialector.Name(), targetTimestamp)
 	var ids []int
 	if err := LOG_DB.WithContext(ctx).Model(&Log{}).
-		Where("created_at < ?", targetTimestamp).
+		Where(clause, args...).
 		Order("created_at, id").
 		Limit(limit).
 		Pluck("id", &ids).Error; err != nil {
@@ -1312,6 +1328,48 @@ func MaskErrorLogContentForUser(log *Log, lang string) string {
 	masked := *log
 	maskErrorLogForUser(&masked, parseLogOtherFields(log.Other), storedStreamTerminalInput(log), storedRelayErrorGroup(log), func(int) string { return lang })
 	return masked.Content
+}
+
+// explicitRelayErrorReplacement reports a replace or edit the rule itself
+// asked for. Truncated is the length cap on a keep or a miss: that decision
+// still has Replace set, and a keep keeps its rule index.
+func explicitRelayErrorReplacement(decision operation_setting.RelayErrorDecision) bool {
+	return decision.Replace && decision.RuleIndex >= 0 && !decision.Truncated
+}
+
+// maskMatchedErrorLogContents shows the user-facing content when a replace
+// or edit rule matches. A keep, including the over-long safety cap, a miss,
+// and the upstream fallback leave the stored content. Diagnostic metadata
+// stays unchanged.
+func maskMatchedErrorLogContents(logs []*Log) {
+	if !operation_setting.RelayErrorDisplayEnabled() {
+		return
+	}
+	languages := make(map[int]string)
+	for _, log := range logs {
+		if log == nil || log.Type != LogTypeError {
+			continue
+		}
+		in, _ := relayErrorLogInput(log, parseLogOtherFields(log.Other), storedStreamTerminalInput(log), storedRelayErrorGroup(log), "")
+		decision := operation_setting.DecideRelayError(in)
+		if !explicitRelayErrorReplacement(decision) {
+			continue
+		}
+		lang, loaded := languages[log.UserId]
+		if !loaded {
+			lang = userLogLanguage(log.UserId)
+			languages[log.UserId] = lang
+		}
+		in.Lang = lang
+		decision = operation_setting.DecideRelayError(in)
+		if !explicitRelayErrorReplacement(decision) {
+			continue
+		}
+		log.Content = decision.Message
+		if log.RequestId != "" {
+			log.Content = common.MessageWithRequestId(decision.Message, log.RequestId)
+		}
+	}
 }
 
 // storedRelayErrorGroup reads private metadata before user projection. A
@@ -1389,12 +1447,7 @@ func isStreamFailureErrorLog(fields logOtherFields, errorType, errorCode string)
 	return result.Failed && !result.ClientGone
 }
 
-// maskErrorLogForUser applies the relay error display configuration to an error
-// log a user is about to see. The stored row keeps the original for admins; it
-// is rewritten at read time so rule changes also cover past logs. streamInput
-// is the stream-failure row's recorded terminal-frame input
-// (storedStreamTerminalInput), or nil. Reports whether fields was changed.
-func maskErrorLogForUser(log *Log, fields logOtherFields, streamInput *operation_setting.RelayErrorInput, group string, langOf func(userId int) string) bool {
+func relayErrorLogInput(log *Log, fields logOtherFields, streamInput *operation_setting.RelayErrorInput, group, lang string) (operation_setting.RelayErrorInput, bool) {
 	errorType, errorCode := fields.str("error_type"), fields.str("error_code")
 	in := operation_setting.RelayErrorInput{
 		Upstream:   operation_setting.IsUpstreamRelayErrorKind(errorType, errorCode),
@@ -1415,8 +1468,18 @@ func maskErrorLogForUser(log *Log, fields logOtherFields, streamInput *operation
 			in.ErrorCode, in.Message, in.Truncated = streamInput.ErrorCode, streamInput.Message, streamInput.Truncated
 		}
 	}
-	in.Lang = langOf(log.UserId)
+	in.Lang = lang
 	in.Group = group
+	return in, streamFailure
+}
+
+// maskErrorLogForUser applies the relay error display configuration to an error
+// log a user is about to see. The stored row keeps the original; it is rewritten
+// at read time so rule changes also cover past logs. streamInput
+// is the stream-failure row's recorded terminal-frame input
+// (storedStreamTerminalInput), or nil. Reports whether fields was changed.
+func maskErrorLogForUser(log *Log, fields logOtherFields, streamInput *operation_setting.RelayErrorInput, group string, langOf func(userId int) string) bool {
+	in, streamFailure := relayErrorLogInput(log, fields, streamInput, group, langOf(log.UserId))
 	content, statusCode, replaced := operation_setting.MaskRelayErrorLogInputForUser(in, log.RequestId)
 	if !replaced {
 		return false

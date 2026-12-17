@@ -402,7 +402,7 @@ func validatePriceMonitorFields(values map[string]string) error {
 	}
 	for key, value := range values {
 		switch key {
-		case "enabled", "include_models_dev":
+		case "enabled", "include_models_dev", "channel_cost_monitor_enabled":
 			if _, err := strconv.ParseBool(value); err != nil {
 				return fmt.Errorf("invalid boolean configuration value")
 			}
@@ -468,7 +468,7 @@ var veridropMonitorFields = fieldSet(
 	"auto_detection_enabled", "detection_interval_minutes",
 )
 var priceMonitorFields = fieldSet(
-	"enabled", "interval_minutes", "timeout_seconds", "include_official",
+	"enabled", "channel_cost_monitor_enabled", "interval_minutes", "timeout_seconds", "include_official",
 	"include_models_dev", "model_whitelist", "custom_endpoints",
 	"upstream_log_queries_per_host", "upstream_ratio_refresh_hours", "upstream_ratio_max_age_days",
 )

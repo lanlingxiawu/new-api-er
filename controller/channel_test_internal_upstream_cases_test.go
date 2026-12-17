@@ -178,7 +178,7 @@ func TestCopyChannelRejectsInvalidLegacyProxySettings(t *testing.T) {
 func TestDeleteChannelResetsProxyCacheWhenPreReadFails(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	// Deleting a channel also deletes its cost config in the same transaction.
-	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.AuditLog{}, &model.ChannelCostConfig{}, &model.UserChannelExclusionCleanup{}))
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.AuditLog{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{}, &model.UserChannelExclusionCleanup{}))
 	service.ResetProxyClientCache()
 	t.Cleanup(service.ResetProxyClientCache)
 
@@ -277,6 +277,15 @@ func TestPreserveSensitiveChannelSettingsForUpdate(t *testing.T) {
 	cleared.SetSetting(cs)
 	preserveSensitiveChannelSettingsForUpdate(cleared, origin)
 	assert.Empty(t, cleared.GetSetting().AccountBalanceToken)
+
+	// incoming submits masked placeholder along with explicit null validation and unknown keys
+	originRaw := `{"account_balance_token":"original-token","stream_protocol_validation":true,"custom_ext":{"k":"v"}}`
+	originRich := &model.Channel{Setting: &originRaw}
+	incomingRaw := `{"account_balance_token":"***","stream_protocol_validation":null,"claude_stream_validation":null,"future_flag":true}`
+	incomingRich := &model.Channel{Setting: &incomingRaw}
+	preserveSensitiveChannelSettingsForUpdate(incomingRich, originRich)
+	require.NotNil(t, incomingRich.Setting)
+	assert.JSONEq(t, `{"account_balance_token":"original-token","stream_protocol_validation":null,"claude_stream_validation":null,"future_flag":true}`, *incomingRich.Setting)
 }
 
 // TestCopyChannelDropsDailyLimitDisableMarks 是「副本继承限额禁用标记」的回归测试。
@@ -351,7 +360,7 @@ func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {
 func TestDeleteChannelBatchReportsAndAuditsActualDeletedCount(t *testing.T) {
 	db := setupModelListControllerTestDB(t)
 	// Deleting a channel also deletes its cost config in the same transaction.
-	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.AuditLog{}, &model.ChannelCostConfig{}, &model.UserChannelExclusionCleanup{}))
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.AuditLog{}, &model.ChannelCostConfig{}, &model.ChannelCostMonitor{}, &model.UserChannelExclusionCleanup{}))
 	channel := &model.Channel{Name: "existing", Key: "test-key"}
 	require.NoError(t, db.Create(channel).Error)
 

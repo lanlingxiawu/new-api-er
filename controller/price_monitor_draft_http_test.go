@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -92,6 +93,36 @@ func TestPriceMonitorDraftHTTPRejectsMixedLegacyItems(t *testing.T) {
 	snapshot, err := model.GetModelPricingSnapshot([]string{"new"})
 	require.NoError(t, err)
 	require.Empty(t, snapshot.Entries[0].Configured)
+}
+
+func TestPriceMonitorEvaluateReturnsRetryWhenChannelContextFails(t *testing.T) {
+	useApplyPriceEnv(t, PriceMonitorSnapshot{CheckedAt: 100, MatrixVersion: priceMonitorMatrixVersion})
+	previous := priceMonitorRefreshChannels
+	priceMonitorRefreshChannels = func() ([]*model.Channel, error) {
+		return nil, errors.New("channel load failed")
+	}
+	t.Cleanup(func() { priceMonitorRefreshChannels = previous })
+
+	name := "scenario-context-retry"
+	snapshot, err := model.GetModelPricingSnapshot([]string{name})
+	require.NoError(t, err)
+	require.Len(t, snapshot.Entries, 1)
+	response := performPriceMonitorDraftHTTP(t, "POST", "/api/price_monitor/evaluate", map[string]any{
+		"model_name":       name,
+		"expected_version": snapshot.Entries[0].Version,
+		"pricing": map[string]any{
+			"billing_setting.billing_mode": "tiered_expr",
+			"billing_setting.billing_expr": `tier("base", p * 2 + c * 4)`,
+		},
+		"scenarios": []any{map[string]any{
+			"id":              "s1",
+			"usage_semantics": "openai",
+			"at":              "2026-06-15T00:00:00Z",
+			"usage":           map[string]any{"prompt_tokens": 100, "completion_tokens": 10},
+		}},
+	}, EvaluatePriceMonitorPrice)
+	require.Equal(t, false, response["success"])
+	require.Empty(t, response["data"])
 }
 
 func TestPriceMonitorDraftHTTPRejectsRemotePricingChangeWithStaleMemory(t *testing.T) {

@@ -37,8 +37,8 @@ func branchAuditWithMasking(t *testing.T) {
 	operation_setting.ReplaceRelayErrorDisplaySetting(operation_setting.RelayErrorDisplaySetting{Enabled: true, HideUpstreamErrors: true, DefaultMessage: "Unavailable"})
 }
 
-// Admins keep the stored original (the design's troubleshooting basis) and the
-// admin scope; the owner gets the projected, masked row.
+// Without a matching rule, the upstream fallback masks only the owner: admins
+// keep the original content and the admin scope.
 func TestBranchAuditLogViews_AdminRawOwnerMasked(t *testing.T) {
 	requireLogDB(t)
 	branchAuditWithMasking(t)
@@ -76,6 +76,49 @@ func TestBranchAuditLogViews_AdminRawOwnerMasked(t *testing.T) {
 	asUser(otherCtx, nextTestID())
 	GetUserLogs(otherCtx)
 	assert.Empty(t, branchAuditDecodeLogPage(t, decodeResp(t, otherRec)).Items)
+}
+
+func TestBranchAuditLogViews_RuleMatchShowsUserContentToAdminAndEmployee(t *testing.T) {
+	requireLogDB(t)
+	branchAuditWithMasking(t)
+	operation_setting.ReplaceRelayErrorDisplaySetting(operation_setting.RelayErrorDisplaySetting{
+		Enabled: true, HideUpstreamErrors: true, DefaultMessage: "Fallback",
+		Rules: `[{"source":"any","keywords":["no available channel"],"action":"replace","message":"User-facing unavailable"}]`,
+	})
+	employee, _ := mkEmployee(t, nil)
+	customer := mkUser(t, func(u *model.User) { u.InviterId = employee.Id })
+	rid := uniq("rid-rule-view")
+	original := "No available channel for model gpt-6-luna under group private (request id: " + rid + ")"
+	require.NoError(t, model.LOG_DB.Create(&model.Log{
+		UserId: customer.Id, Username: customer.Username, CreatedAt: time.Now().Unix(), Type: model.LogTypeError,
+		Content: original, RequestId: rid, ChannelId: 7, Group: "default",
+		Other: `{"error_type":"openai_error","error_code":"bad_response_status_code","status_code":503,"admin_info":{"use_channel":["7"]}}`,
+	}).Error)
+	t.Cleanup(func() { model.LOG_DB.Where("user_id = ?", customer.Id).Delete(&model.Log{}) })
+	want := "User-facing unavailable (request id: " + rid + ")"
+
+	adminCtx, adminRec := newCtx(t, "GET", "/api/log/?p=1&page_size=10&request_id="+rid, nil)
+	asAdmin(adminCtx, nextTestID())
+	GetAllLogs(adminCtx)
+	adminPage := branchAuditDecodeLogPage(t, decodeResp(t, adminRec))
+	require.Len(t, adminPage.Items, 1)
+	assert.Equal(t, want, adminPage.Items[0].Content)
+	assert.Contains(t, adminPage.Items[0].Other, `"error_code":"bad_response_status_code"`)
+
+	employeeCtx, employeeRec := newCtx(t, "GET", "/api/log/employee?p=1&page_size=10&request_id="+rid, nil)
+	asUser(employeeCtx, employee.Id)
+	GetEmployeeCustomerLogs(employeeCtx)
+	employeePage := branchAuditDecodeLogPage(t, decodeResp(t, employeeRec))
+	require.Len(t, employeePage.Items, 1)
+	assert.Equal(t, want, employeePage.Items[0].Content)
+	assert.Contains(t, employeePage.Items[0].Other, `"error_code":"bad_response_status_code"`)
+
+	userCtx, userRec := newCtx(t, "GET", "/api/log/self?p=1&page_size=10&request_id="+rid, nil)
+	asUser(userCtx, customer.Id)
+	GetUserLogs(userCtx)
+	userPage := branchAuditDecodeLogPage(t, decodeResp(t, userRec))
+	require.Len(t, userPage.Items, 1)
+	assert.Equal(t, want, userPage.Items[0].Content)
 }
 
 func branchAuditExportRows(t *testing.T, body []byte) [][]string {

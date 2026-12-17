@@ -212,17 +212,22 @@ func priceMonitorRatioHost(channel *model.Channel) string {
 }
 
 // priceMonitorRatioSourceFingerprint 摘要决定"取到哪个上游的哪个倍率"的渠道配置：类型、
-// 上游地址、全部密钥、上游账号令牌与用户 ID。密钥取原始配置而不是启用中的那几把：多密钥渠道
+// 渠道地址、全部密钥、可选账号余额地址、上游账号令牌与用户 ID。未配置账号余额地址时保持既有摘要，
+// 避免升级后无意义地作废旧基线。密钥取原始配置而不是启用中的那几把：多密钥渠道
 // 自动禁用某把密钥是常态，不能因此把倍率作废。快照会落盘，只存摘要不存原文；接口不返回摘要。
 func priceMonitorRatioSourceFingerprint(channel *model.Channel) string {
 	setting := channel.GetSetting()
-	material := strings.Join([]string{
+	parts := []string{
 		strconv.Itoa(channel.Type),
 		strings.TrimSpace(channel.GetBaseURL()),
 		channel.Key,
 		strings.TrimSpace(setting.AccountBalanceToken),
 		strings.TrimSpace(setting.AccountBalanceUserID),
-	}, "\x00")
+	}
+	if strings.TrimSpace(setting.AccountBalanceURL) != "" {
+		parts = append(parts, priceMonitorAccountBaseURL(channel))
+	}
+	material := strings.Join(parts, "\x00")
 	return hex.EncodeToString(common.Sha256Raw([]byte(material)))[:16]
 }
 
@@ -443,7 +448,10 @@ func priceMonitorCostsDueNow(costs map[string]PriceMonitorChannelCost) map[strin
 
 // ── 官方接口 ────────────────────────────────────────────────────────────────
 
-type priceMonitorUpstreamStatusError struct{ status int }
+type priceMonitorUpstreamStatusError struct {
+	status    int
+	challenge bool
+}
 
 func (e *priceMonitorUpstreamStatusError) Error() string {
 	return fmt.Sprintf("upstream status %d", e.status)
@@ -491,19 +499,31 @@ func priceMonitorUpstreamGet(ctx context.Context, timeout time.Duration, channel
 		return err
 	}
 	defer service.DrainAndCloseResponseBody(res)
-	if res.StatusCode != http.StatusOK {
-		return &priceMonitorUpstreamStatusError{status: res.StatusCode}
-	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, priceMonitorUpstreamBodyLimit))
 	if err != nil {
 		return err
 	}
+	challenge := priceMonitorUpstreamChallenge(res.Header, body)
+	if res.StatusCode != http.StatusOK || challenge {
+		return &priceMonitorUpstreamStatusError{status: res.StatusCode, challenge: challenge}
+	}
 	return common.Unmarshal(body, out)
+}
+
+func priceMonitorUpstreamChallenge(header http.Header, body []byte) bool {
+	if strings.EqualFold(strings.TrimSpace(header.Get("cf-mitigated")), "challenge") {
+		return true
+	}
+	text := strings.ToLower(string(body))
+	return strings.Contains(text, "cf-chl") || strings.Contains(text, "turnstile") || strings.Contains(text, "just a moment")
 }
 
 func priceMonitorUpstreamErrorReason(err error) string {
 	var statusErr *priceMonitorUpstreamStatusError
 	if errors.As(err, &statusErr) {
+		if statusErr.challenge {
+			return "challenge"
+		}
 		switch {
 		case statusErr.status == http.StatusUnauthorized || statusErr.status == http.StatusForbidden:
 			return priceMonitorRatioReasonRejected
@@ -700,6 +720,14 @@ func (r *priceMonitorOfficialResolver) keyGroup(ctx context.Context, account *pr
 // 分组，为空表示跟随账号分组（/api/user/self）；/api/user/self/groups 得到各分组对本账号的倍率
 // （已含分组间特殊倍率）。多把密钥分属不同分组时取倍率最高的。
 func (r *priceMonitorOfficialResolver) fetch(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
+	keys := priceMonitorEnabledKeys(channel)
+	if len(keys) > priceMonitorOfficialMaxKeys {
+		keys = keys[:priceMonitorOfficialMaxKeys]
+	}
+	return r.fetchKeys(ctx, channel, keys)
+}
+
+func (r *priceMonitorOfficialResolver) fetchKeys(ctx context.Context, channel *model.Channel, keys []string) priceMonitorRatioObservation {
 	baseURL := priceMonitorAccountBaseURL(channel)
 	if !strings.HasPrefix(baseURL, "http") {
 		return priceMonitorRatioObservation{reason: priceMonitorRatioReasonNotSupported}
@@ -713,10 +741,6 @@ func (r *priceMonitorOfficialResolver) fetch(ctx context.Context, channel *model
 	}
 	if account.reason != "" {
 		return priceMonitorRatioObservation{reason: account.reason}
-	}
-	keys := priceMonitorEnabledKeys(channel)
-	if len(keys) > priceMonitorOfficialMaxKeys {
-		keys = keys[:priceMonitorOfficialMaxKeys]
 	}
 	groupSet := make(map[string]struct{})
 	for _, key := range keys {

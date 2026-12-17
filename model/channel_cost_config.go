@@ -4,10 +4,11 @@ import "gorm.io/gorm"
 
 // Per-channel rows removed together with the channel.
 //
-// A channel's cost config (channel_cost_configs) goes with it: every delete path
-// (single, batch, by status, disabled) deletes the configs of exactly the ids it
-// deletes, in the same transaction, so a failed delete leaves both in place and
-// a successful one leaves no orphan. (Abilities are deleted by the single and
+// A channel's cost config and monitor (channel_cost_configs,
+// channel_cost_monitors) go with it: every delete path (single, batch, by
+// status, disabled) deletes the rows of exactly the ids it deletes, in the same
+// transaction, so a failed delete leaves them in place and a successful one
+// leaves no orphan. (Abilities are deleted by the single and
 // batch paths; the by-status paths leave them as upstream does.)
 //
 // Usage counters that the relay accumulators may still be writing
@@ -32,6 +33,9 @@ func deleteChannelCostConfigsTx(tx *gorm.DB, channelIds []int) error {
 		return nil
 	}
 	if err := tx.Where("channel_id IN ?", channelIds).Delete(&ChannelCreator{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("channel_id IN ?", channelIds).Delete(&ChannelCostMonitor{}).Error; err != nil {
 		return err
 	}
 	return tx.Where("channel_id IN ?", channelIds).Delete(&ChannelCostConfig{}).Error

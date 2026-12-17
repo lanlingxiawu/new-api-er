@@ -57,7 +57,7 @@ func (SecurityEvent) TableName() string { return "audit_security_events" }
 const SecurityEventColumns = "event_id,at,processed_at,actor_id,actor_role,target_id,visibility,resource_type,subject_ref,request_id,action,ip,token_ref,session_ref,source_ref,success,reason,count,facts,ip_check_state,ip_next_attempt_at,response_group_id"
 
 type SecurityAlert struct {
-	TargetUserID         *int                      `json:"target_user_id,omitempty" gorm:"index:idx_sec_target_time,priority:1;index:idx_sec_target_pending,priority:1"`
+	TargetUserID         *int                      `json:"target_user_id,omitempty" gorm:"index:idx_sec_target_time,priority:1;index:idx_sec_target_pending,priority:1;index:idx_sec_target_updated,priority:1"`
 	TargetRole           *int                      `json:"target_role,omitempty"`
 	TargetUsername       string                    `json:"target_username,omitempty" gorm:"-:all"`
 	RepeatKey            *string                   `json:"-" gorm:"type:varchar(64);index:idx_sec_repeat_episode,priority:1"`
@@ -71,11 +71,11 @@ type SecurityAlert struct {
 	CanStop              bool                      `json:"can_stop" gorm:"-:all"`
 	Responses            []SecurityAccountResponse `json:"responses,omitempty" gorm:"-:all"`
 	Response             *SecurityAccountResponse  `json:"response,omitempty" gorm:"-:all"`
-	ID                   int64                     `json:"id" gorm:"index:idx_sec_target_time,priority:3;index:idx_sec_alert_time_id,priority:3;index:idx_sec_alert_root_time_id,priority:2;index:idx_sec_alert_activity_id,priority:3;index:idx_sec_alert_root_activity_id,priority:2;index:idx_sec_cleanup_closed,priority:3;index:idx_sec_purge_id,priority:2;index:idx_sec_customer_time,priority:3;index:idx_sec_repeat_episode,priority:5;index:idx_sec_customer_pending,priority:3;index:idx_sec_target_pending,priority:3;index:idx_sec_alert_pending,priority:5"`
+	ID                   int64                     `json:"id" gorm:"index:idx_sec_target_time,priority:3;index:idx_sec_alert_time_id,priority:3;index:idx_sec_alert_root_time_id,priority:2;index:idx_sec_alert_activity_id,priority:3;index:idx_sec_alert_root_activity_id,priority:2;index:idx_sec_cleanup_closed,priority:3;index:idx_sec_purge_id,priority:2;index:idx_sec_customer_time,priority:3;index:idx_sec_repeat_episode,priority:5;index:idx_sec_customer_pending,priority:3;index:idx_sec_target_pending,priority:3;index:idx_sec_customer_updated,priority:3;index:idx_sec_target_updated,priority:3;index:idx_sec_alert_pending,priority:5"`
 	Rule                 string                    `json:"rule" gorm:"type:varchar(64);index:idx_sec_episode,priority:1;index:idx_sec_episode_v2,priority:1"`
 	SubjectRef           string                    `json:"subject_ref" gorm:"type:varchar(96);index:idx_sec_episode,priority:2;index:idx_sec_alert_subject,priority:2;index:idx_sec_episode_v2,priority:2"`
 	Visibility           int                       `json:"-" gorm:"index:idx_sec_episode,priority:3;index:idx_sec_alert_time,priority:1;index:idx_sec_alert_status,priority:1;index:idx_sec_alert_resource,priority:1;index:idx_sec_alert_actor,priority:1;index:idx_sec_alert_subject,priority:1;index:idx_sec_episode_v2,priority:3;index:idx_sec_alert_time_id,priority:1;index:idx_sec_alert_activity_id,priority:1;index:idx_sec_alert_assignee,priority:1;index:idx_sec_cleanup_closed,priority:4;index:idx_sec_alert_pending,priority:2"`
-	ActorID              int                       `json:"actor_id" gorm:"index:idx_sec_alert_actor,priority:2;index:idx_sec_customer_time,priority:1;index:idx_sec_customer_pending,priority:1"`
+	ActorID              int                       `json:"actor_id" gorm:"index:idx_sec_alert_actor,priority:2;index:idx_sec_customer_time,priority:1;index:idx_sec_customer_pending,priority:1;index:idx_sec_customer_updated,priority:1"`
 	ActorRole            int                       `json:"actor_role"`
 	ResourceType         string                    `json:"resource_type" gorm:"type:varchar(16);index:idx_sec_alert_resource,priority:2;index:idx_sec_episode_v2,priority:4"`
 	Severity             int                       `json:"severity"`
@@ -88,13 +88,13 @@ type SecurityAlert struct {
 	Evidence             string                    `json:"evidence" gorm:"type:text"`
 	NotifiedAt           int64                     `json:"notified_at"`
 	RuleVersion          int                       `json:"rule_version" gorm:"index:idx_sec_episode_v2,priority:5"`
-	UpdatedAt            int64                     `json:"updated_at" gorm:"index:idx_sec_alert_activity_id,priority:2;index:idx_sec_alert_root_activity_id,priority:1"`
+	UpdatedAt            int64                     `json:"updated_at" gorm:"index:idx_sec_alert_activity_id,priority:2;index:idx_sec_alert_root_activity_id,priority:1;index:idx_sec_customer_updated,priority:2;index:idx_sec_target_updated,priority:2"`
 	ClosedAt             *int64                    `json:"closed_at" gorm:"index:idx_sec_cleanup_closed,priority:2"`
 	AssigneeID           int                       `json:"assignee_id" gorm:"index:idx_sec_alert_assignee,priority:2"`
 	Conclusion           string                    `json:"conclusion" gorm:"type:varchar(32)"`
 	ConclusionNote       string                    `json:"conclusion_note" gorm:"type:text"`
 	ArchivedAt           *int64                    `json:"archived_at" gorm:"index;index:idx_sec_repeat_episode,priority:4;index:idx_sec_customer_pending,priority:5;index:idx_sec_target_pending,priority:5;index:idx_sec_alert_pending,priority:4"`
-	PurgeState           string                    `json:"purge_state" gorm:"index:idx_sec_target_time,priority:4;type:varchar(16);index;index:idx_sec_purge_id,priority:1;index:idx_sec_repeat_episode,priority:3;index:idx_sec_customer_pending,priority:4;index:idx_sec_target_pending,priority:4;index:idx_sec_alert_pending,priority:3"`
+	PurgeState           string                    `json:"purge_state" gorm:"index:idx_sec_target_time,priority:4;type:varchar(16);index;index:idx_sec_purge_id,priority:1;index:idx_sec_repeat_episode,priority:3;index:idx_sec_customer_pending,priority:4;index:idx_sec_target_pending,priority:4;index:idx_sec_customer_updated,priority:4;index:idx_sec_target_updated,priority:4;index:idx_sec_alert_pending,priority:3"`
 	LatestFindingID      int64                     `json:"latest_finding_id"`
 }
 

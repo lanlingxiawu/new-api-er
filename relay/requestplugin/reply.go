@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"slices"
@@ -112,7 +113,12 @@ func Reply(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInfo
 	// A stop records the plugin failure before canceling the upstream work.
 	c.Request = c.Request.WithContext(ctx)
 	c.Writer = writer
-	return writer.finish
+	var once sync.Once
+	finish := func() {
+		once.Do(writer.finish)
+	}
+	info.FinishReply = finish
+	return finish
 }
 
 // replyTarget is one instance of a reply check and what it did over the whole
@@ -790,7 +796,9 @@ type replyWriter struct {
 	stepAt   int
 	// chunk is the last Chat Completions chunk, for the chunks the host
 	// writes.
-	chunk gjson.Result
+	chunk           gjson.Result
+	writeErr        error
+	deliveredFrames [][]byte
 }
 
 // replyEvent is a stream event waiting for its text.
@@ -844,6 +852,9 @@ func (w *replyWriter) Write(data []byte) (int, error) {
 	case replyStream:
 		w.buffer = append(w.buffer, data...)
 		w.events()
+		if w.writeErr != nil {
+			return 0, w.writeErr
+		}
 		return len(data), nil
 	case replyWhole:
 		w.buffer = append(w.buffer, data...)
@@ -852,20 +863,88 @@ func (w *replyWriter) Write(data []byte) (int, error) {
 		}
 		return len(data), nil
 	}
-	return w.ResponseWriter.Write(data)
+	return w.writeDirect(data)
 }
 
 func (w *replyWriter) WriteString(text string) (int, error) {
 	return w.Write([]byte(text))
 }
 
-func (w *replyWriter) Flush() {
+func (w *replyWriter) Flush() { _ = w.FlushError() }
+
+// FlushError flushes the underlying writer and commits actually delivered SSE
+// frames once the flush succeeds.
+func (w *replyWriter) FlushError() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.mode == replyUndecided || w.mode == replyWhole || w.stopped {
-		return
+	return w.flushLocked()
+}
+
+func (w *replyWriter) flushLocked() error {
+	if w.socket != nil || w.ResponseWriter == nil {
+		return nil
 	}
-	w.ResponseWriter.Flush()
+	if w.writeErr != nil {
+		w.deliveredFrames = nil
+		return w.writeErr
+	}
+	if w.mode == replyUndecided || w.mode == replyWhole || w.stopped {
+		return nil
+	}
+	err := flushResponseWriter(w.ResponseWriter)
+	if err != nil && !errors.Is(err, http.ErrNotSupported) {
+		w.writeErr = err
+		w.deliveredFrames = nil
+		if w.info != nil && w.info.StreamSession != nil {
+			w.info.StreamSession.MarkReplyWriteError(err)
+		}
+		return err
+	}
+	if len(w.deliveredFrames) > 0 {
+		if w.info != nil && w.info.OnReplyDelivered != nil {
+			for _, frame := range w.deliveredFrames {
+				w.info.OnReplyDelivered(frame)
+			}
+		}
+		w.deliveredFrames = nil
+	}
+	return nil
+}
+
+func (w *replyWriter) writeDirect(data []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	n, err := w.ResponseWriter.Write(data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		w.writeErr = err
+		w.deliveredFrames = nil
+		if w.info != nil && w.info.StreamSession != nil {
+			w.info.StreamSession.MarkReplyWriteError(err)
+		}
+		return 0, err
+	}
+	if w.info != nil && w.info.OnReplyDelivered != nil && len(data) > 0 {
+		w.deliveredFrames = append(w.deliveredFrames, bytes.Clone(data))
+	}
+	return n, nil
+}
+
+func flushResponseWriter(writer http.ResponseWriter) error {
+	for depth := 0; depth < 16; depth++ {
+		if _, ok := writer.(interface{ FlushError() error }); ok {
+			break
+		}
+		u, ok := writer.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		writer = u.Unwrap()
+	}
+	return http.NewResponseController(writer).Flush()
 }
 
 func (w *replyWriter) Status() int {
@@ -1140,7 +1219,7 @@ func (w *replyWriter) out(data []byte) {
 		w.socket(data)
 		return
 	}
-	_, _ = w.ResponseWriter.Write(data)
+	_, _ = w.writeDirect(data)
 }
 
 // eventFields reads the text of a stream event in the client's format: delta
@@ -1469,24 +1548,37 @@ func (w *replyWriter) deltaEvent(output *replyOutput, text string) []byte {
 // mid-stream errors are written, and then nothing more. Canceling the request
 // context stops upstream processing. On a WebSocket the session does both.
 func (w *replyWriter) stopStream() {
-	w.stopped, w.queue, w.buffer = true, nil, nil
+	w.stopped, w.queue, w.buffer, w.deliveredFrames = true, nil, nil, nil
 	if w.socket != nil {
 		// The session ends the response and sends the error.
 		w.sync()
 		return
 	}
 	apiErr := w.stopError()
+	stopErr := errors.New(string(apiErr.GetErrorCode()))
 	if w.info != nil {
-		w.info.StreamSession.FailRelay(relaycommon.StreamEndReasonReplyStopped, errors.New(string(apiErr.GetErrorCode())))
+		w.info.StreamSession.FailRelay(relaycommon.StreamEndReasonReplyStopped, stopErr)
 		w.info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonReplyStopped, nil)
 	}
 	encoded, _ := common.Marshal(replyErrorBody(w.c, w.format, apiErr))
+	var frame []byte
 	if w.format == types.RelayFormatClaude {
-		_, _ = w.ResponseWriter.Write([]byte("event: error\ndata: " + string(encoded) + "\n\n"))
+		frame = []byte("event: error\ndata: " + string(encoded) + "\n\n")
 	} else {
-		_, _ = w.ResponseWriter.Write([]byte("data: " + string(encoded) + "\n\ndata: [DONE]\n\n"))
+		frame = []byte("data: " + string(encoded) + "\n\ndata: [DONE]\n\n")
 	}
-	w.ResponseWriter.Flush()
+	n, writeErr := w.ResponseWriter.Write(frame)
+	if writeErr == nil && n != len(frame) {
+		writeErr = io.ErrShortWrite
+	}
+	if writeErr == nil {
+		if flushErr := flushResponseWriter(w.ResponseWriter); flushErr != nil && !errors.Is(flushErr, http.ErrNotSupported) {
+			writeErr = flushErr
+		}
+	}
+	if w.info != nil {
+		w.info.StreamSession.MarkReplyStopped(stopErr, writeErr == nil)
+	}
 	w.sync()
 	w.cancel()
 }
@@ -1523,6 +1615,9 @@ func (w *replyWriter) endStream() {
 	if len(w.buffer) > 0 {
 		w.out(w.buffer)
 		w.buffer = nil
+	}
+	if w.socket == nil {
+		_ = w.flushLocked()
 	}
 	w.sync()
 }

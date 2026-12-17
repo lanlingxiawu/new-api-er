@@ -36,18 +36,20 @@ var quotaExportHeaders = map[string]string{
 	"created_at":            "统计时间",
 	"use_group":             "分组",
 	"channel_id":            "渠道 ID",
+	"channel_name":          "渠道名称",
 	"count":                 "请求次数",
 	"quota":                 "消耗额度（美元）",
 	"token_used":            "消耗 Token",
 	"cache_read_tokens":     "缓存读取 Token",
 	"cache_creation_tokens": "缓存创建 Token",
+	"token_name":            "令牌名称",
 	"token_id":              "令牌 ID",
 	"node_name":             "节点",
 }
 
 func QuotaExportColumns(role int) []string {
 	columns := []string{
-		"id", "user_id", "username", "model_name", "hour", "created_at", "use_group", "channel_id",
+		"id", "user_id", "username", "model_name", "hour", "created_at", "use_group", "channel_id", "channel_name",
 		"count", "quota", "token_used", "cache_read_tokens", "cache_creation_tokens",
 	}
 	if role >= common.RoleRootUser {
@@ -66,10 +68,14 @@ type quotaExportCursor struct {
 }
 
 type quotaExportReader struct {
-	job       *LogExportJob
-	perUnit   float64
-	loc       *time.Location
-	validated time.Time
+	job             *LogExportJob
+	perUnit         float64
+	loc             *time.Location
+	validated       time.Time
+	channelNames    map[int]string
+	needChannelName bool
+	tokenNames      map[int]string
+	needTokenName   bool
 }
 
 func newQuotaExportReader(job *LogExportJob) (*quotaExportReader, error) {
@@ -84,7 +90,12 @@ func newQuotaExportReader(job *LogExportJob) (*quotaExportReader, error) {
 		}
 		loc = parsed
 	}
-	return &quotaExportReader{job: job, perUnit: common.QuotaPerUnit, loc: loc}, nil
+	return &quotaExportReader{
+		job: job, perUnit: common.QuotaPerUnit, loc: loc,
+		channelNames:    map[int]string{0: ""},
+		needChannelName: slices.Contains(job.Columns, "channel_name") || (job.EmployeeScope == nil && slices.Contains(job.SummaryDims, QuotaSummaryDimChannelName)),
+		tokenNames:      map[int]string{0: ""}, needTokenName: slices.Contains(job.Columns, "token_name") || (job.EmployeeScope == nil && slices.Contains(job.SummaryDims, QuotaSummaryDimTokenName)),
+	}, nil
 }
 
 func (r *quotaExportReader) Reverse() bool { return false }
@@ -108,6 +119,13 @@ func (r *quotaExportReader) Validate(ctx context.Context, force bool) error {
 	if !force && time.Since(r.validated) < time.Second {
 		return ctx.Err()
 	}
+	if r.job.EmployeeScope != nil {
+		if err := ValidateEmployeeExportJob(ctx, r.job); err != nil {
+			return err
+		}
+		r.validated = time.Now()
+		return ctx.Err()
+	}
 	var user User
 	err := DB.WithContext(ctx).Select("id", "role", "status").Where("id = ?", r.job.UserID).Take(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (user.Status != common.UserStatusEnabled || user.Role < common.RoleAdminUser)) {
@@ -121,6 +139,72 @@ func (r *quotaExportReader) Validate(ctx context.Context, force bool) error {
 	}
 	r.validated = time.Now()
 	return ctx.Err()
+}
+
+func (r *quotaExportReader) resolveChannelNames(ctx context.Context, rows []QuotaData) error {
+	if !r.needChannelName {
+		return nil
+	}
+	missing := make([]int, 0)
+	pending := make(map[int]struct{})
+	for _, row := range rows {
+		if _, ok := r.channelNames[row.ChannelID]; ok {
+			continue
+		}
+		if _, ok := pending[row.ChannelID]; ok {
+			continue
+		}
+		pending[row.ChannelID] = struct{}{}
+		missing = append(missing, row.ChannelID)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	names, err := GetChannelNamesByIdsWithContext(ctx, missing)
+	if err != nil {
+		return err
+	}
+	for _, id := range missing {
+		r.channelNames[id] = names[id]
+	}
+	return nil
+}
+
+func (r *quotaExportReader) resolveTokenNames(ctx context.Context, rows []QuotaData) error {
+	if !r.needTokenName {
+		return nil
+	}
+	missing := make([]int, 0)
+	pending := make(map[int]struct{})
+	for _, row := range rows {
+		if _, ok := r.tokenNames[row.TokenID]; ok {
+			continue
+		}
+		if _, ok := pending[row.TokenID]; ok {
+			continue
+		}
+		pending[row.TokenID] = struct{}{}
+		missing = append(missing, row.TokenID)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	var tokens []struct {
+		Id   int
+		Name string
+	}
+	if err := DB.WithContext(ctx).Unscoped().Model(&Token{}).Select("id, name").Where("id IN ?", missing).Find(&tokens).Error; err != nil {
+		return err
+	}
+	for _, token := range tokens {
+		r.tokenNames[token.Id] = token.Name
+	}
+	for _, id := range missing {
+		if _, ok := r.tokenNames[id]; !ok {
+			r.tokenNames[id] = ""
+		}
+	}
+	return nil
 }
 
 func (r *quotaExportReader) Read(ctx context.Context, start, end int64, cursor any, limit int) (LogExportBatch, error) {
@@ -139,6 +223,12 @@ func (r *quotaExportReader) Read(ctx context.Context, start, end int64, cursor a
 		query = query.Where("created_at > ? OR (created_at = ? AND id > ?)", position.At, position.At, position.ID)
 	}
 	filter := r.job.QuotaFilters
+	if r.job.EmployeeScope != nil {
+		if len(r.job.EmployeeScope.CustomerIDs) == 0 || filter.UserID != nil || filter.Username != "" || filter.TokenID != nil || filter.NodeName != "" {
+			return batch, ErrEmployeeExportAccess
+		}
+		query = query.Where("user_id IN ?", r.job.EmployeeScope.CustomerIDs)
+	}
 	if filter.UserID != nil {
 		query = query.Where("user_id = ?", *filter.UserID)
 	}
@@ -169,9 +259,21 @@ func (r *quotaExportReader) Read(ctx context.Context, start, end int64, cursor a
 	if len(rows) == 0 {
 		return batch, nil
 	}
+	if err := r.resolveChannelNames(ctx, rows); err != nil {
+		return batch, err
+	}
+	if err := r.resolveTokenNames(ctx, rows); err != nil {
+		return batch, err
+	}
 	last := rows[len(rows)-1]
 	batch.Cursor = quotaExportCursor{At: last.CreatedAt, ID: last.Id}
 	batch.Position = last.CreatedAt
+	if r.job.NeedsSummary() {
+		batch.QuotaRows = rows
+	}
+	if r.job.IsSummary() {
+		return batch, nil
+	}
 	batch.Rows = make([]LogExportRow, 0, len(rows))
 	for i := range rows {
 		values, err := r.render(&rows[i])
@@ -203,6 +305,8 @@ func (r *quotaExportReader) render(row *QuotaData) ([]string, error) {
 			values = append(values, row.UseGroup)
 		case "channel_id":
 			values = append(values, strconv.Itoa(row.ChannelID))
+		case "channel_name":
+			values = append(values, r.channelNames[row.ChannelID])
 		case "count":
 			values = append(values, strconv.Itoa(row.Count))
 		case "quota":
@@ -214,6 +318,8 @@ func (r *quotaExportReader) render(row *QuotaData) ([]string, error) {
 			values = append(values, strconv.FormatInt(row.CacheReadTokens, 10))
 		case "cache_creation_tokens":
 			values = append(values, strconv.FormatInt(row.CacheCreationTokens, 10))
+		case "token_name":
+			values = append(values, r.tokenNames[row.TokenID])
 		case "token_id":
 			values = append(values, strconv.Itoa(row.TokenID))
 		case "node_name":
@@ -226,8 +332,24 @@ func (r *quotaExportReader) render(row *QuotaData) ([]string, error) {
 }
 
 func writeQuotaDataExport(ctx context.Context, job *LogExportJob) error {
-	if job.QuotaFilters == nil || job.SelfExport || job.EmployeeScope != nil || job.NeedsSummary() || job.GroupRatioOverride != nil || len(job.Columns) == 0 {
+	if job.QuotaFilters == nil || job.SelfExport || job.GroupRatioOverride != nil {
 		return ErrLogExportDataSource
+	}
+	if err := ValidateQuotaExportShape(job); err != nil {
+		return err
+	}
+	if job.NeedsSummary() {
+		dims, err := NormalizeQuotaSummaryDimensions(job.SummaryDims)
+		if err != nil {
+			return err
+		}
+		job.SummaryDims = dims
+	}
+	if job.EmployeeScope != nil {
+		if len(job.EmployeeScope.CustomerIDs) == 0 || job.QuotaFilters.UserID != nil || job.QuotaFilters.Username != "" ||
+			job.QuotaFilters.TokenID != nil || job.QuotaFilters.NodeName != "" || slices.Contains(job.Columns, "node_name") {
+			return ErrEmployeeExportAccess
+		}
 	}
 	if quotaExportHasRootColumn(job.Columns) && job.CreatorRole < common.RoleRootUser {
 		return ErrLogExportAccessChanged
@@ -250,23 +372,47 @@ func writeQuotaDataExport(ctx context.Context, job *LogExportJob) error {
 	if err != nil {
 		return err
 	}
-	output, err := newLogExportOutput(job, reader.Header())
-	if err != nil {
-		return err
+	var output *logExportOutput
+	if !job.IsSummary() {
+		output, err = newLogExportOutput(job, reader.Header())
+		if err != nil {
+			return err
+		}
+		defer output.Abort()
 	}
-	defer output.Abort()
+	var acc *quotaSummaryAccumulator
+	if job.NeedsSummary() {
+		acc, err = newQuotaSummaryAccumulator(job.SummaryDims, reader.loc, GetLogSummaryMaxGroups())
+		if err != nil {
+			return err
+		}
+	}
 	scanner := newLogExportScanner(job, nil, false, nil)
 	scanner.reader = reader
 	err = scanner.runBatches(ctx, func(batch LogExportBatch) error {
-		if err := CheckLogExportDiskSpace(); err != nil {
-			return err
-		}
-		for _, row := range batch.Rows {
-			if err := ctx.Err(); err != nil {
+		if output != nil {
+			if err := CheckLogExportDiskSpace(); err != nil {
 				return err
 			}
-			if err := output.Write(row.Values, row.At); err != nil {
-				return err
+			for _, row := range batch.Rows {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				if err := output.Write(row.Values, row.At); err != nil {
+					return err
+				}
+			}
+		}
+		if acc != nil {
+			for i := range batch.QuotaRows {
+				if i%128 == 0 {
+					if err := ctx.Err(); err != nil {
+						return err
+					}
+				}
+				if err := acc.Add(&batch.QuotaRows[i]); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -280,5 +426,18 @@ func writeQuotaDataExport(ctx context.Context, job *LogExportJob) error {
 	if err != nil {
 		return err
 	}
-	return output.Finish()
+	if output != nil {
+		if err := output.Finish(); err != nil {
+			return err
+		}
+	}
+	if acc != nil {
+		if err := appendQuotaExportSummaryPart(ctx, job, acc, reader); err != nil {
+			return err
+		}
+		if job.IsSummary() {
+			job.RowCount = int64(acc.Groups())
+		}
+	}
+	return nil
 }

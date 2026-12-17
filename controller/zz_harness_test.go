@@ -183,6 +183,7 @@ func TestMain(m *testing.M) {
 		&model.EmployeeTierLog{},
 		&model.EmployeeCommissionLog{},
 		&model.ChannelCostConfig{},
+		&model.ChannelCostMonitor{},
 		&model.ConsumptionCost{},
 		&model.FinancialDetailTombstone{},
 		&model.DataCleanupRun{},

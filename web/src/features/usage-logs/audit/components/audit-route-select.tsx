@@ -39,6 +39,7 @@ export function AuditRouteSelect(props: {
   applied: AuditFilters
   filters: AuditFilters
   onChange: (patch: Partial<AuditFilters>) => void
+  disabled?: boolean
 }) {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
@@ -104,6 +105,7 @@ export function AuditRouteSelect(props: {
       items={options}
       value={selected}
       open={open}
+      disabled={props.disabled}
       onOpenChange={(next) => {
         setOpen(next)
         if (!next) setSearch('')

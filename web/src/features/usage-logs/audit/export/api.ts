@@ -22,11 +22,12 @@ export function auditExportSnapshot(
     category: params.category,
     success:
       params.success === undefined ? undefined : params.success === 'true',
-    username: scope === 'all' ? params.username : undefined,
-    request_id: params.request_id,
-    token_ref: params.token_ref,
-    exclude_token_ref: params.exclude_token_ref,
-    ip: params.ip,
+    username:
+      scope === 'all' ? params.username?.trim() || undefined : undefined,
+    request_id: params.request_id?.trim() || undefined,
+    token_ref: params.token_ref?.trim() || undefined,
+    exclude_token_ref: params.exclude_token_ref?.trim() || undefined,
+    ip: params.ip?.trim() || undefined,
     actor_type: params.actor_type,
     auth_method: params.auth_method,
     route: params.route,

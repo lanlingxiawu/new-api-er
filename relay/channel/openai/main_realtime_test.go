@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -10,13 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestRealtimeMainContextEndReason(t *testing.T) {
@@ -200,4 +208,144 @@ func TestRealtimeMainUsageRangeIsAtomic(t *testing.T) {
 	total := &dto.RealtimeUsage{TotalTokens: math.MaxInt - 1}
 	require.NoError(t, addRealtimeUsage(total, &dto.RealtimeUsage{TotalTokens: 1}))
 	require.Equal(t, math.MaxInt, total.TotalTokens)
+}
+
+// TestMainRealtimePluginsPreWssConsumeAmountAndWriteExit verifies mainRealtimeHandler
+// integrates requestplugin ingress rewrite/reject, ServerEvent reply/report (with
+// PreWssConsumeQuotaAmount), and exits immediately on plugin write failure.
+func TestMainRealtimePluginsPreWssConsumeAmountAndWriteExit(t *testing.T) {
+	const pluginSrc = `export const meta = {apiVersion: 1, key: "rp-rt-main", name: "RT Main", version: "1.0.0", author: {name: "Test"},
+  configSchema: {type: "object", properties: {url: {type: "string", title: "URL", format: "url"}, word: {type: "string", title: "Word"}}}};
+export function ingress(ctx, req) {
+  const body = req.body;
+  const ops = [];
+  if (typeof body.instructions === "string") {
+    if (body.instructions.includes("forbidden")) return {action: "reject", code: "blocked.rt", message: "Main Forbidden"};
+    if (body.instructions.includes("secret_in")) ops.push({op: "replace", path: "/instructions", value: body.instructions.replaceAll("secret_in", "[redacted]")});
+  }
+  return {action: "continue", effects: ops.length ? [{type: "json.patch", ops}] : []};
+}
+export function reply(ctx, res) {
+  const result = {action: "continue", mask: [], hold: 0};
+  const word = (ctx.config && ctx.config.word) || "";
+  if (word) {
+    for (const output of res.outputs) {
+      for (let i = output.text.indexOf(word); i >= 0; i = output.text.indexOf(word, i + 1)) {
+        result.mask.push({index: output.index, start: i, end: i + word.length, category: "word"});
+      }
+    }
+  }
+  return result;
+}
+export function report(ctx, record) {
+  if (ctx.config && ctx.config.url) {
+    utils.fetch({url: ctx.config.url, method: "POST", body: JSON.stringify(record)});
+  }
+}`
+	require.NoError(t, i18n.Init())
+	plugin, err := jsplugin.DefaultRegistry.Register(pluginSrc, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+
+	reports := make(chan string, 4)
+	reportSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		reports <- string(b)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer reportSrv.Close()
+
+	inst := `[{"id":"rtm","name":"RTM","plugin":"rp-rt-main","enabled":true,"global":true,"config":{"url":"` + reportSrv.URL + `","word":"secret_out"}}]`
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: inst}))
+	t.Cleanup(func() {
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+	})
+
+	var upstreamSeen []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for {
+			_, msg, err := ws.ReadMessage()
+			if err != nil {
+				return
+			}
+			upstreamSeen = append(upstreamSeen, string(msg))
+			if strings.Contains(string(msg), "go") {
+				_ = ws.WriteMessage(1, []byte(`{"type":"response.created","response":{"id":"r1"}}`))
+				_ = ws.WriteMessage(1, []byte(`{"type":"response.output_text.delta","response_id":"r1","item_id":"item_1","output_index":0,"content_index":0,"delta":"hi secret_out"}`))
+				_ = ws.WriteMessage(1, []byte(`{"type":"response.done","response":{"id":"r1","status":"completed","usage":{"total_tokens":16,"input_tokens":12,"output_tokens":4,"input_token_details":{"text_tokens":12},"output_token_details":{"text_tokens":4}}}}`))
+				_ = ws.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+				return
+			}
+		}
+	}))
+	defer upstream.Close()
+
+	done := make(chan *dto.RealtimeUsage, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		client, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer client.Close()
+		target, handshake, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(upstream.URL, "http"), nil)
+		if err != nil {
+			return
+		}
+		c, _ := gin.CreateTestContext(w)
+		c.Request = r
+		c.Set("group", "default")
+		c.Set("id", 5)
+		c.Set("username", "alice")
+		c.Set("token_id", 9)
+		c.Set("token_name", "ci")
+		c.Set(common.RequestIdKey, "req-rt-main")
+		requestplugin.StartRealtime(c)
+		disabled := false
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAIRealtime, ClientWs: client, TargetWs: target,
+			UserSetting: dto.UserSetting{StreamProtocolValidation: &disabled}, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gpt-4o", ChannelId: 7, ChannelType: 1}}
+		info.UsePrice = true
+		service.BeginStreamAttempt(c, info)
+		info.StreamSession.ObserveWebSocketHandshake(handshake, nil)
+		_, usage := OpenaiRealtimeHandler(c, info)
+		done <- usage
+	}))
+	defer proxy.Close()
+
+	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(proxy.URL, "http"), nil)
+	require.NoError(t, err)
+	defer client.Close()
+	_ = client.WriteMessage(1, []byte(`{"type":"response.create","response":{"instructions":"forbidden"}}`))
+	_ = client.WriteMessage(1, []byte(`{"type":"response.create","response":{"instructions":"secret_in go"}}`))
+
+	_ = client.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var received []string
+	for {
+		_, msg, err := client.ReadMessage()
+		if err != nil {
+			break
+		}
+		received = append(received, string(msg))
+	}
+	usage := <-done
+	require.Equal(t, 16, usage.TotalTokens)
+	joined := strings.Join(received, "\n")
+	require.Contains(t, joined, "Main Forbidden")
+	require.NotContains(t, joined, "secret_out")
+	require.Contains(t, strings.Join(upstreamSeen, "\n"), "[redacted]")
+	require.NotContains(t, strings.Join(upstreamSeen, "\n"), "forbidden")
+
+	select {
+	case raw := <-reports:
+		rep := gjson.Parse(raw)
+		require.Equal(t, int64(12), rep.Get("usage.promptTokens").Int())
+		require.Equal(t, int64(4), rep.Get("usage.completionTokens").Int())
+		require.Equal(t, int64(0), rep.Get("cost.quota").Int())
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "missing main realtime plugin report")
+	}
 }

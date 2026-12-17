@@ -15,11 +15,15 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/request_plugin_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -1017,4 +1021,113 @@ func TestStrictNormalEmptyMessageKeepsInputEstimation(t *testing.T) {
 	require.Equal(t, "estimated", info.StreamResult.UsageSource)
 	require.Equal(t, 50, u.PromptTokens)
 	require.Zero(t, u.CompletionTokens)
+}
+
+// TestStrictClaudeStreamWithReplyPlugin 验证原生严格 Claude 流配合回复插件实现时：
+// 1. 仅按实际放行并刷新的文本计量交付内容与输出估算（支持脱敏及末尾 hold 释放）；
+// 2. 流中或 FinishReply(endStream) 拦停均标记 reply_stopped 且只发送单个错误帧；
+// 3. 被 hold 且未放行的文本在拦停时不计入交付估算。
+func TestStrictClaudeStreamWithReplyPlugin(t *testing.T) {
+	const pluginSrc = `export const meta = {apiVersion: 1, key: "rp-claude-strict", name: "Claude Strict Reply", version: "1.0.0", author: {name: "Test"}};
+export function reply(ctx, res) {
+  const cfg = ctx.config || {};
+  const result = {action: "continue", mask: [], hold: res.stream ? (cfg.hold || 0) : 0};
+  for (const output of res.outputs) {
+    if (cfg.stop && output.text.includes(cfg.stop)) {
+      return {action: "stop", code: "reply.blocked", message: cfg.message || "Blocked"};
+    }
+    for (const word of cfg.words || []) {
+      for (let i = output.text.indexOf(word); i >= 0; i = output.text.indexOf(word, i + 1)) {
+        result.mask.push({index: output.index, start: i, end: i + word.length, category: "word"});
+      }
+    }
+  }
+  return result;
+}`
+	require.NoError(t, i18n.Init())
+	plugin, err := jsplugin.DefaultRegistry.Register(pluginSrc, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key) })
+
+	setupInstance := func(t *testing.T, instanceJSON string, sseBody string) (*gin.Context, *httptest.ResponseRecorder, *http.Response, *relaycommon.RelayInfo) {
+		t.Helper()
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: instanceJSON}))
+		t.Cleanup(func() {
+			require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{request_plugin_setting.InstancesOption: "[]"}))
+		})
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(`{}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("group", "default")
+		c.Set("id", 5)
+		c.Set("username", "alice")
+		c.Set("token_id", 9)
+		c.Set("token_name", "ci")
+		c.Set(common.RequestIdKey, "req-claude-strict")
+		_, _, apiErr := requestplugin.Ingress(c, types.RelayFormatClaude)
+		require.Nil(t, apiErr)
+
+		info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, IsStream: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}}
+		info.SetEstimatePromptTokens(50)
+		service.BeginStreamAttempt(c, info)
+		resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(sseBody)), Header: http.Header{"X-Test": []string{"one"}}}
+		info.StreamSession.ObserveTransport(resp, nil)
+		_ = requestplugin.Reply(c, types.RelayFormatClaude, info)
+		require.NotNil(t, info.FinishReply)
+		return c, w, resp, info
+	}
+
+	deltaFrame := func(txt string) string {
+		return fmt.Sprintf("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":%q}}\n\n", txt)
+	}
+	blockStart := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+	secretWord := "secret alpha beta gamma delta epsilon zeta eta theta iota"
+
+	t.Run("held and masked content meters delivered bytes on FinishReply", func(t *testing.T) {
+		sse := strictStart + blockStart + deltaFrame("hi "+secretWord) + strictStop
+		c, w, resp, info := setupInstance(t, fmt.Sprintf(`[{"id":"rp","name":"Reply","plugin":"rp-claude-strict","enabled":true,"global":true,"config":{"hold":200,"words":[%q]}}]`, secretWord), sse)
+		_, streamErr := strictClaudeStream(c, resp, info)
+		require.Nil(t, streamErr)
+		require.False(t, info.StreamResult.Failed)
+		require.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+		require.NotContains(t, w.Body.String(), secretWord)
+		require.Contains(t, w.Body.String(), "hi ")
+		require.True(t, info.StreamResult.EffectiveContent)
+		require.NotNil(t, info.StreamResult.Diagnostic.DeliveryEvidence)
+		// 交付估算按实际脱敏后的输出计算，应明显小于原文估算且大于 0。
+		rawEstimate := service.EstimateTokenByModel("claude", "hi "+secretWord)
+		require.Positive(t, info.StreamResult.Diagnostic.DeliveryEvidence.DeliveredOutputEstimate)
+		require.Less(t, info.StreamResult.Diagnostic.DeliveryEvidence.DeliveredOutputEstimate, rawEstimate)
+	})
+
+	t.Run("mid-stream stop marks reply_stopped with single error frame", func(t *testing.T) {
+		sse := strictStart + blockStart + deltaFrame("hello ") + deltaFrame(secretWord) + strictStop
+		c, w, resp, info := setupInstance(t, fmt.Sprintf(`[{"id":"rp","name":"Reply","plugin":"rp-claude-strict","enabled":true,"global":true,"config":{"stop":%q,"message":"Blocked mid"}}]`, secretWord), sse)
+		_, streamErr := strictClaudeStream(c, resp, info)
+		require.Nil(t, streamErr)
+		require.True(t, info.StreamResult.Failed)
+		require.False(t, info.StreamResult.ClientGone)
+		require.Equal(t, relaycommon.StreamEndReasonReplyStopped, info.StreamStatus.EndReason)
+		require.NotContains(t, w.Body.String(), secretWord)
+		require.Equal(t, 1, strings.Count(w.Body.String(), "event: error"))
+		require.Contains(t, w.Body.String(), "Blocked mid")
+		require.True(t, info.StreamResult.Diagnostic.DeliveryEvidence.ErrorDelivered)
+	})
+
+	t.Run("held endStream stop avoids counting undelivered text", func(t *testing.T) {
+		sse := strictStart + blockStart + deltaFrame("hello "+secretWord) + strictStop
+		c, w, resp, info := setupInstance(t, fmt.Sprintf(`[{"id":"rp","name":"Reply","plugin":"rp-claude-strict","enabled":true,"global":true,"config":{"hold":200,"stop":%q,"message":"Blocked held"}}]`, secretWord), sse)
+		_, streamErr := strictClaudeStream(c, resp, info)
+		require.Nil(t, streamErr)
+		require.True(t, info.StreamResult.Failed)
+		require.False(t, info.StreamResult.ClientGone)
+		require.False(t, info.StreamResult.EffectiveContent)
+		require.Equal(t, relaycommon.StreamEndReasonReplyStopped, info.StreamStatus.EndReason)
+		require.Zero(t, info.StreamResult.Diagnostic.DeliveryEvidence.DeliveredOutputEstimate)
+		require.True(t, info.StreamResult.Diagnostic.DeliveryEvidence.ErrorDelivered)
+		require.NotContains(t, w.Body.String(), secretWord)
+		require.Equal(t, 1, strings.Count(w.Body.String(), "event: error"))
+		require.Contains(t, w.Body.String(), "Blocked held")
+	})
 }

@@ -28,8 +28,8 @@ func TestSelfSecurityHTTPIdentityBoundary(t *testing.T) {
 	require.NoError(t, model.MigrateAuditSecurity(t.Context(), db))
 	now := time.Now().Unix()
 	require.NoError(t, db.Create(&[]model.SecurityAlert{
-		{ID: 1, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now, Visibility: 100},
-		{ID: 2, ActorID: 32, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now, Visibility: 100},
+		{ID: 1, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now, UpdatedAt: now, Visibility: 100},
+		{ID: 2, ActorID: 32, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now, UpdatedAt: now, Visibility: 100},
 	}).Error)
 	for _, role := range []int{1, 10, 100} {
 		router := gin.New()
@@ -44,7 +44,8 @@ func TestSelfSecurityHTTPIdentityBoundary(t *testing.T) {
 		})
 		router.GET("/alerts", GetSelfSecurityAlerts)
 		router.GET("/alerts/:id", GetSelfSecurityAlert)
-		for _, path := range []string{"/alerts", "/alerts/1"} {
+		router.GET("/unread-count", GetSelfSecurityUnreadCount)
+		for _, path := range []string{"/alerts", "/alerts/1", "/unread-count"} {
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, httptest.NewRequest("GET", path, nil))
 			require.Equal(t, http.StatusForbidden, response.Code)
@@ -72,6 +73,37 @@ func TestSelfSecurityHTTPIdentityBoundary(t *testing.T) {
 			if tc.success && strings.HasPrefix(tc.path, "/alerts?") {
 				require.Len(t, result.Data.Items, 1)
 				require.EqualValues(t, 1, result.Data.Items[0].ID)
+			}
+		}
+		for _, tc := range []struct {
+			path    string
+			success bool
+			count   int
+		}{
+			{"/unread-count", true, 1},
+			{"/unread-count?user_id=32&actor_id=32&role=100", true, 1},
+			{"/unread-count?read_updated_at=" + strconv.FormatInt(now, 10) + "&read_alert_id=1", true, 0},
+			{"/unread-count?read_updated_at=" + strconv.FormatInt(now, 10), false, 0},
+			{"/unread-count?read_alert_id=1", false, 0},
+			{"/unread-count?read_updated_at=bad&read_alert_id=1", false, 0},
+			{"/unread-count?read_updated_at=0&read_alert_id=1", false, 0},
+		} {
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest("GET", tc.path, nil)
+			request.Header.Set("X-Test-Session", "yes")
+			router.ServeHTTP(response, request)
+			var result struct {
+				Success bool
+				Data    auditsecurity.SelfSecurityUnreadCount
+			}
+			require.Equal(t, 200, response.Code)
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+			require.Equal(t, tc.success, result.Success, tc.path)
+			if tc.success {
+				require.Equal(t, tc.count, result.Data.Count)
+				if tc.count > 0 {
+					require.Equal(t, auditsecurity.SelfSecurityReadCursor{UpdatedAt: now, AlertID: 1}, *result.Data.Latest)
+				}
 			}
 		}
 	}

@@ -29,6 +29,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '@/lib/api'
 import { createAppQueryClient } from '@/lib/query-client'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
+import { useSelfSecurityReadStore } from '@/stores/self-security-read-store'
 
 import {
   auditPendingScope,
@@ -67,6 +68,8 @@ function view(strict = false, suppliedClient?: QueryClient) {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  localStorage.clear()
+  useSelfSecurityReadStore.setState({ cursors: {} })
   focusManager.setFocused(true)
   useAuthStore.setState((state) => ({
     auth: {
@@ -108,6 +111,8 @@ afterEach(() => {
   cleanup()
   clients.splice(0).forEach((client) => client.clear())
   useAuthStore.setState(useAuthStore.getInitialState(), true)
+  useSelfSecurityReadStore.setState({ cursors: {} })
+  localStorage.clear()
   focusManager.setFocused(undefined)
   vi.restoreAllMocks()
   vi.useRealTimers()
@@ -115,7 +120,12 @@ afterEach(() => {
 
 it('prioritizes authorized admins and keeps employee fallback separate', () => {
   expect(auditPendingScope(null)).toBeUndefined()
-  expect(auditPendingScope({ ...employee, is_employee: false })).toBeUndefined()
+  expect(auditPendingScope({ ...employee, is_employee: false })).toBe(
+    'my-security'
+  )
+  expect(
+    auditPendingScope({ ...employee, role: 10, is_employee: false })
+  ).toBeUndefined()
   expect(auditPendingScope({ ...employee, role: 10 })).toBe('customers')
   expect(auditPendingScope({ ...employee, role: 100 })).toBe('security')
   expect(
@@ -130,6 +140,65 @@ it('prioritizes authorized admins and keeps employee fallback separate', () => {
       },
     })
   ).toBe('security')
+})
+
+it('loads an ordinary user personal unread count and links to My security', async () => {
+  useAuthStore.setState((state) => ({
+    auth: {
+      ...state.auth,
+      user: { ...employee, is_employee: false },
+    },
+  }))
+  const get = vi.spyOn(api, 'get').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        count: 3,
+        latest: { updated_at: 100, alert_id: 71 },
+      },
+    },
+  })
+  const { result } = view()
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  expect(get).toHaveBeenCalledOnce()
+  expect(get).toHaveBeenCalledWith(
+    '/api/audit/self/security/unread-count',
+    expect.objectContaining({ params: undefined, disableDuplicate: true })
+  )
+  expect(result.current[0]).toMatchObject({
+    value: '3',
+    label: 'Unread security alerts: 3',
+    search: { scope: 'my-security' },
+  })
+})
+
+it('sends only the current account read cursor and validates the unread response', async () => {
+  useAuthStore.setState((state) => ({
+    auth: {
+      ...state.auth,
+      user: { ...employee, id: 19, is_employee: false },
+    },
+  }))
+  useSelfSecurityReadStore.getState().markRead(19, {
+    updatedAt: 100,
+    alertId: 71,
+  })
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValueOnce({ data: { success: true, data: { count: 0 } } })
+    .mockResolvedValue({ data: { success: true, data: { count: 1 } } })
+  const { result, client } = view()
+  await act(() => vi.advanceTimersByTimeAsync(10))
+  expect(get.mock.calls[0]?.[1]?.params).toEqual({
+    read_updated_at: 100,
+    read_alert_id: 71,
+  })
+  expect(result.current[0]).toBeUndefined()
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ['self-security', 19] })
+    await vi.advanceTimersByTimeAsync(10)
+  })
+  expect(result.current[0]).toBeUndefined()
 })
 
 it.each([

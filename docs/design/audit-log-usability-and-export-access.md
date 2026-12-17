@@ -14,8 +14,8 @@
 ### API、交互和数据流
 
 - `DELETE /api/audit/security/alerts/:id`，JSON `{version: number}`：对当前可见告警进行乐观版本检查，任何状态可由有删除权限者确认删除。返回 `{success:true,data:{queued:1}}` 表示已提交，不声称物理删除已经完成。
-- `POST /api/audit/security/alerts/cleanup`，JSON `{closed_before: unix_seconds}`：只处理已解决/误报、关闭时间已知且不晚于指定日期的可见告警，每次最多 100 条；返回 `{queued:number,has_more:boolean}`。不接受角色、用户范围或任意筛选覆写。批量查询按状态、关闭时间、ID 排序，无 OFFSET；并发重新打开/更新造成版本不一致的行跳过，保留后续操作。
-- 详情底部提供“删除告警”，使用既有 ConfirmDialog，说明将删除告警、快照、处理和投递记录，保留原始审计日志。列表工具栏提供“清理已关闭告警”，选择截止日期后确认；明确不跟随列表筛选、每次最多 100 条和可见范围，成功显示实际提交数及是否仍有更多。
+- `POST /api/audit/security/alerts/cleanup`，JSON `{closed_before: unix_seconds}`：只处理已解决/误报、关闭时间已知且不晚于指定日期的可见告警，一次提交全部符合条件的记录，不设 100 条上限；返回 `{queued:number,has_more:boolean}`，其中 `has_more` 为兼容既有客户端保留并固定为 `false`。不接受角色、用户范围或任意筛选覆写。通过单条条件更新标记删除，更新时重新校验状态、关闭时间、可见范围及活动处置组，不加载无界候选列表。
+- 详情底部提供“删除告警”，使用既有 ConfirmDialog，说明将删除告警、快照、处理和投递记录，保留原始审计日志。列表工具栏提供“清理已关闭告警”，选择截止日期后确认；明确不跟随列表筛选、清理全部符合条件记录和可见范围，成功显示实际提交数，不再提示重复执行清理。
 - 标记与风险/活动 revision 在同一事务中提交；列表、详情、风险提示及已开始的风险导出能感知变化。操作另写现有管理审计 `audit_security.delete/cleanup`，此记录不会随告警删除。
 - 异步清理依次删除关联索引、通知、规则快照、处理记录，最后删除父告警。子表按 alert_id 索引，单批最多 500；事务 3 秒超时；失败记录系统日志，保留状态供下次重试，不启动每请求 goroutine。
 - 无新增可配置参数，复用告警保留期设置。人工清理独立于自动保留期及监控开关。
@@ -28,7 +28,7 @@
 
 ### 边界与验证
 
-验证越权/Root 可见性、旧版本、重复删除、未关闭/关闭时间未知保留、批量 100 条边界、关联清理有界、发送中通知等待与遗留记录恢复、原始审计/收据不受影响、停用监控仍推进删除、风险和活动 revision 更新。业务失败沿用 HTTP 200 + success=false 本地化信息；无会话/权限不足为 403；底层错误记录日志，不返回原始 DB 错误。
+验证越权/Root 可见性、旧版本、重复删除、未关闭/关闭时间未知保留、超过 100 条时全部提交、关联清理有界、发送中通知等待与遗留记录恢复、原始审计/收据不受影响、停用监控仍推进删除、风险和活动 revision 更新。业务失败沿用 HTTP 200 + success=false 本地化信息；无会话/权限不足为 403；底层错误记录日志，不返回原始 DB 错误。
 
 日期：2026-11-17。状态：**用户已确认实施，并追加安全告警删除清理功能；本地实现完成，验证记录见文末，未部署。**
 
@@ -136,7 +136,7 @@
 
 不增加表或列。安全告警清理新增两个索引，定义及迁移验收见文首；详情呈现与导出权限不另增索引。新增权限使用既有 `casbin_rules` 策略记录；`LogExportAccess.AuditExport` 是请求内能力，不是持久化任务字段。老任务下载受当前授权约束，无需重写 Redis 任务。
 
-审计日志及告警读取的时间范围、游标和分页上限保持既有合同。权限查询保持同一条按主体/资源筛选的 SELECT，不增加逐行权限查库。新增清理按状态及关闭时间取最多 101 个候选，待删除队列按 ID 取最多 20 个父记录；子表沿用 alert_id 索引并限定每批 500 条。
+审计日志及告警读取的时间范围、游标和分页上限保持既有合同。权限查询保持同一条按主体/资源筛选的 SELECT，不增加逐行权限查库。新增清理按状态、关闭时间及可见范围执行单条 UPDATE，不加载候选列表且不设 100 条上限；待删除队列按 ID 取最多 20 个父记录，子表沿用 alert_id 索引并限定每批 500 条。
 
 ## Config Parameters
 
@@ -192,3 +192,11 @@
 运行记录、数据库脚本及截图位于本地忽略目录 `_local/audit-usability/`。未部署，未对生产 schema dump 做升级演练，未执行混合中继负载测试；线上按钮及实际包版本仍需发布时核验。发布前仍须按 `docs/production-environment.md`、`docs/release-checklist.md` 对目标 schema 演练索引迁移，并由 Root 给确需导出/删除的管理员授予新权限。
 
 授权设计遵循 [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) 的最小授权、默认拒绝、每次请求校验及对象范围检查。上述代码核查和有限回归不能等同于整个系统已通过安全审计。
+
+## Implementation and Validation — 2026-12-13 取消清理条数上限
+
+- 清理改为单条条件 UPDATE，一次标记全部符合条件的告警；`has_more` 固定为 `false`，前端移除再次清理提示，七种语言同步为“全部”口径。物理删除仍由既有后台分批执行，不改变 relay、表结构或索引。
+- `go test -p 1 ./service/auditsecurity -count=1 -timeout=6m` 通过。101 条匹配记录一次全部提交，重复执行为 0；越权、关闭状态、活动处置组及异步删除回归保持通过。
+- 隔离的 MySQL 5.7.44、PostgreSQL 9.6.24 实例均通过 `TestAlertCleanupQueuesAllMatchingAlerts`、`TestDeletionQueryPlans`、`TestDeletionIndexesUpgradeAndRestart`，覆盖真实批量 UPDATE、EXPLAIN 和重复迁移；临时容器及数据库已删除。
+- `bun run test src/features/usage-logs/audit/security/monitor.test.tsx` 50 项通过；`bun run typecheck`、`bun run build` 通过；`bun run lint` 为 0 error、7 个既有 warning。两个改动 TSX 文件通过 oxfmt 检查。项目 `bun run format:check` 在恢复未改动的 `code-block-editor.test.tsx` 保护头时发生文件写入错误，未产生该文件差异。
+- 本次未部署，未执行完整前端套件或根模块全量 Go 测试。

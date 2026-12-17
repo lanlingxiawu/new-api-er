@@ -131,7 +131,11 @@ type PriceMonitorChannelCostsProps = {
   canEdit: boolean
   saving: boolean
   highlightChannelId?: number
-  onSave: (channelId: number, costRatio: number) => Promise<boolean>
+  onSave: (
+    channelId: number,
+    costRatio: number,
+    source: 'manual' | 'upstream'
+  ) => Promise<boolean>
 }
 
 /**
@@ -325,7 +329,13 @@ export function PriceMonitorChannelCosts({
         isLoading={saving}
         handleConfirm={async () => {
           if (!adopting || adopting.upstream_ratio === undefined) return
-          if (await onSave(adopting.channel_id, adopting.upstream_ratio)) {
+          if (
+            await onSave(
+              adopting.channel_id,
+              adopting.upstream_ratio,
+              'upstream'
+            )
+          ) {
             setAdopting(null)
           }
         }}
@@ -352,7 +362,7 @@ export function PriceMonitorChannelCosts({
               disabled={saving || Boolean(draftError)}
               onClick={async () => {
                 if (!editing || draftError) return
-                if (await onSave(editing.channel_id, draftValue)) {
+                if (await onSave(editing.channel_id, draftValue, 'manual')) {
                   setEditing(null)
                 }
               }}

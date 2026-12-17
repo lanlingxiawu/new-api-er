@@ -16,7 +16,6 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 )
@@ -29,7 +28,7 @@ const (
 	priceMonitorModeToken               = "per_token"
 	priceMonitorModeRequest             = "per_request"
 	priceMonitorModeExpression          = "tiered_expr"
-	priceMonitorMatrixVersion           = 23
+	priceMonitorMatrixVersion           = 24
 	priceMonitorUnavailableMissing      = "missing"
 	priceMonitorUnavailablePlaceholder  = "placeholder"
 	priceMonitorUnavailableSourceFailed = "source_failed"
@@ -58,19 +57,6 @@ const (
 	priceMonitorLaneAudioOutput             = "audio_output"
 )
 
-type PriceMonitorSource struct {
-	Name  string      `json:"name"`
-	Value interface{} `json:"value"`
-	Type  string      `json:"source_type,omitempty"`
-}
-
-type PriceMonitorItem struct {
-	Model    string               `json:"model"`
-	Field    string               `json:"field"`
-	Platform interface{}          `json:"platform"`
-	Sources  []PriceMonitorSource `json:"sources"`
-}
-
 type PriceMonitorSourceHeader struct {
 	Key    string `json:"key"`
 	Name   string `json:"name"`
@@ -97,6 +83,8 @@ type PriceMonitorLossLine struct {
 	Tier *int `json:"tier,omitempty"`
 	// Key 是 input / output / price，或分项键（cache_read 等）。
 	Key string `json:"key"`
+	// Scenario 标注触发亏损的动态分支、折扣倍率或跨阶梯上下文范围（静态常规项为空）。
+	Scenario string `json:"scenario,omitempty"`
 	// Cost = 上游列表价 × 上游分组倍率（倍率未知时按 1）。
 	Cost float64 `json:"cost"`
 	// Sell = 平台价 × 最低售价倍率。
@@ -134,9 +122,6 @@ type PriceMonitorPriceCell struct {
 	UpstreamFactor *float64 `json:"upstream_factor,omitempty"`
 	// LossLines 是实测亏损的逐项价格对比，页面直接显示它而不是系数。
 	LossLines []PriceMonitorLossLine `json:"loss_lines,omitempty"`
-
-	// optionFields 是平台单元格的原始 option 值，只在构建矩阵时用来填充 RepairFloor.Current，不序列化。
-	optionFields map[string]float64
 }
 
 type PriceMonitorPriceTier struct {
@@ -160,36 +145,6 @@ type PriceMonitorPriceLane struct {
 type PriceMonitorMatrixItem struct {
 	Model  string                           `json:"model"`
 	Prices map[string]PriceMonitorPriceCell `json:"prices"`
-	// RepairFloor 是「平台价改到多少才对所有可比渠道都不亏」的逐字段下限。
-	// 挂在 item 而不是某个单元格上：它描述的是这一行所有渠道的联合约束，
-	// 不属于任何单一来源；挂在 item 上也不会被 queryPriceMonitorMatrix 的
-	// displayKeys 过滤连带丢掉。
-	RepairFloor *PriceMonitorRepairFloor `json:"repair_floor,omitempty"`
-}
-
-// PriceMonitorRepairFloor 是改价的保本下限。
-//
-// 口径：floor_d = max over 可比渠道 s ( C_{s,d} / g_s )。注意是**先除各渠道自己的
-// 售价系数再取 max**——不同渠道服务不同分组、系数不同，报价最高的渠道未必约束最紧。
-type PriceMonitorRepairFloor struct {
-	Mode string `json:"mode"`
-	// Fields 是可直接与改价输入框比对的 option 字段值下限。
-	Fields map[string]float64 `json:"fields,omitempty"`
-	// Display 是对应的展示价下限（每百万 token），用于文案。
-	Display map[string]float64 `json:"display,omitempty"`
-	// Binding 记录每个字段的下限由哪个渠道决定，便于管理员追因。
-	Binding map[string]string `json:"binding,omitempty"`
-	// Current 是平台已配置的所有改价字段的原始 option 值，作为改价请求的 expected（乐观并发校验）；
-	// 缺少的字段表示当前未配置（expected 传 null）。
-	Current map[string]float64 `json:"current,omitempty"`
-	// Highest 是改价弹窗的「最高价」：每一项在所有可比渠道原始报价中的最高展示价（每百万 token，
-	// 按次为每次），不除售价系数。键与 Fields 相同；输出价即使补全倍率被锁定也给出，供比较。
-	Highest map[string]float64 `json:"highest,omitempty"`
-	// Lowest 是每一项在所有可比渠道原始报价中的最低展示价，Official 是官方价；均为改价参考价。
-	Lowest   map[string]float64 `json:"lowest,omitempty"`
-	Official map[string]float64 `json:"official,omitempty"`
-	// LockedCompletionRatio 非 0 表示补全倍率被系统锁定：输出价 = 输入价 × 该值，不能单独改。
-	LockedCompletionRatio float64 `json:"locked_completion_ratio,omitempty"`
 }
 
 type PriceMonitorComparisonModelCounts struct {
@@ -200,6 +155,7 @@ type PriceMonitorComparisonModelCounts struct {
 	ChannelModelsDev  int `json:"channel_models_dev"`
 	AbovePlatform     int `json:"above_platform"`
 	LossRisk          int `json:"loss_risk"`
+	NeedsReview       int `json:"needs_review"`
 	// CostRatioMismatch 是成本系数与上游分组倍率不一致的渠道数（按渠道计，不是模型数）。
 	CostRatioMismatch int `json:"cost_ratio_mismatch"`
 }
@@ -216,10 +172,12 @@ type PriceMonitorSnapshot struct {
 	AccessPassword        string                            `json:"access_password"`
 	PasswordExpireAt      int64                             `json:"password_expire_at"`
 	Message               string                            `json:"message,omitempty"`
-	Items                 []PriceMonitorItem                `json:"items"`
 	SourceHeaders         []PriceMonitorSourceHeader        `json:"source_headers"`
 	MatrixItems           []PriceMonitorMatrixItem          `json:"matrix_items"`
 	MatrixVersion         int                               `json:"matrix_version"`
+	// SourceExpressions 仅存在主节点本地快照文件（0600），用于服务重启后恢复远端动态表达式供就地重算与场景试算；
+	// PriceMonitorPriceCell.Expr 保持 json:"-"，绝不随管理查询或公开分享页输出。
+	SourceExpressions map[string]map[string]string `json:"source_expressions,omitempty"`
 	// SourceEndpoints 记住上轮每个渠道真正取到价格的端点（key 为渠道 ID），
 	// 下轮直接从它开始，省掉重复探测。纯派生缓存，丢了只是多试一次。
 	SourceEndpoints map[string]string `json:"source_endpoints,omitempty"`
@@ -235,8 +193,47 @@ type priceMonitorSnapshotStore struct {
 
 func newPriceMonitorSnapshotStore(path string) *priceMonitorSnapshotStore {
 	store := &priceMonitorSnapshotStore{path: path}
-	store.value.Store(&PriceMonitorSnapshot{Items: make([]PriceMonitorItem, 0)})
+	store.value.Store(&PriceMonitorSnapshot{SourceHeaders: make([]PriceMonitorSourceHeader, 0), MatrixItems: make([]PriceMonitorMatrixItem, 0)})
 	return store
+}
+
+func hydratePriceMonitorSnapshotExpressions(snapshot *PriceMonitorSnapshot) {
+	if len(snapshot.SourceExpressions) == 0 {
+		return
+	}
+	for i := range snapshot.MatrixItems {
+		exprs := snapshot.SourceExpressions[snapshot.MatrixItems[i].Model]
+		if len(exprs) == 0 {
+			continue
+		}
+		for key, expr := range exprs {
+			cell, ok := snapshot.MatrixItems[i].Prices[key]
+			if !ok || cell.Expr != "" || expr == "" {
+				continue
+			}
+			cell.Expr = expr
+			snapshot.MatrixItems[i].Prices[key] = cell
+		}
+	}
+}
+
+func extractPriceMonitorSnapshotExpressions(items []PriceMonitorMatrixItem) map[string]map[string]string {
+	expressions := make(map[string]map[string]string)
+	for _, item := range items {
+		for key, cell := range item.Prices {
+			if cell.Expr == "" {
+				continue
+			}
+			if expressions[item.Model] == nil {
+				expressions[item.Model] = make(map[string]string)
+			}
+			expressions[item.Model][key] = cell.Expr
+		}
+	}
+	if len(expressions) == 0 {
+		return nil
+	}
+	return expressions
 }
 
 func (store *priceMonitorSnapshotStore) Load() error {
@@ -251,29 +248,25 @@ func (store *priceMonitorSnapshotStore) Load() error {
 	if err := common.Unmarshal(data, &snapshot); err != nil {
 		return err
 	}
-	if snapshot.Items == nil {
-		snapshot.Items = make([]PriceMonitorItem, 0)
-	}
 	if snapshot.SourceHeaders == nil {
 		snapshot.SourceHeaders = make([]PriceMonitorSourceHeader, 0)
 	}
 	if snapshot.MatrixItems == nil {
 		snapshot.MatrixItems = make([]PriceMonitorMatrixItem, 0)
 	}
+	hydratePriceMonitorSnapshotExpressions(&snapshot)
 	store.value.Store(&snapshot)
 	return nil
 }
 
 func (store *priceMonitorSnapshotStore) Save(snapshot PriceMonitorSnapshot) error {
-	if snapshot.Items == nil {
-		snapshot.Items = make([]PriceMonitorItem, 0)
-	}
 	if snapshot.SourceHeaders == nil {
 		snapshot.SourceHeaders = make([]PriceMonitorSourceHeader, 0)
 	}
 	if snapshot.MatrixItems == nil {
 		snapshot.MatrixItems = make([]PriceMonitorMatrixItem, 0)
 	}
+	snapshot.SourceExpressions = extractPriceMonitorSnapshotExpressions(snapshot.MatrixItems)
 	data, err := common.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -290,6 +283,7 @@ func (store *priceMonitorSnapshotStore) Save(snapshot PriceMonitorSnapshot) erro
 // SaveIfCheckedAt 只在当前快照仍是 checkedAt 那一轮时写入：就地重算基于读到的快照，
 // 期间若新一轮巡检已经替换了快照（新一轮已包含最新配置），放弃这次写回，不能用旧数据覆盖新结果。
 func (store *priceMonitorSnapshotStore) SaveIfCheckedAt(checkedAt int64, snapshot PriceMonitorSnapshot) error {
+	snapshot.SourceExpressions = extractPriceMonitorSnapshotExpressions(snapshot.MatrixItems)
 	data, err := common.Marshal(snapshot)
 	if err != nil {
 		return err
@@ -309,7 +303,7 @@ func (store *priceMonitorSnapshotStore) SaveIfCheckedAt(checkedAt int64, snapsho
 func (store *priceMonitorSnapshotStore) Get() PriceMonitorSnapshot {
 	snapshot := store.value.Load()
 	if snapshot == nil {
-		return PriceMonitorSnapshot{Items: make([]PriceMonitorItem, 0)}
+		return PriceMonitorSnapshot{SourceHeaders: make([]PriceMonitorSourceHeader, 0), MatrixItems: make([]PriceMonitorMatrixItem, 0)}
 	}
 	return *snapshot
 }
@@ -346,17 +340,6 @@ type priceMonitorQuery struct {
 	Comparison    string
 	Page          int
 	PageSize      int
-}
-
-type priceMonitorQueryResult struct {
-	CheckedAt        int64              `json:"checked_at"`
-	PasswordExpireAt int64              `json:"password_expire_at"`
-	Status           string             `json:"status"`
-	Total            int                `json:"total"`
-	ModelTotal       int                `json:"model_total"`
-	Page             int                `json:"page"`
-	PageSize         int                `json:"page_size"`
-	Items            []PriceMonitorItem `json:"items"`
 }
 
 type priceMonitorMatrixQueryResult struct {
@@ -449,10 +432,7 @@ func queryPriceMonitorMatrix(snapshot PriceMonitorSnapshot, query priceMonitorQu
 				prices[priceMonitorPlatformKey] = platform
 			}
 		}
-		// RepairFloor 必须显式带上：这里是重建一个新 item（只保留可见来源的单元格），
-		// 漏掉它前端就拿不到保本下限，逐项校验会整个失效——服务端仍会拦，但管理员
-		// 在点提交之前看不到任何提示。
-		filtered = append(filtered, PriceMonitorMatrixItem{Model: item.Model, Prices: prices, RepairFloor: item.RepairFloor})
+		filtered = append(filtered, PriceMonitorMatrixItem{Model: item.Model, Prices: prices})
 	}
 	start := (query.Page - 1) * query.PageSize
 	if start > len(filtered) {
@@ -492,7 +472,7 @@ func priceMonitorMatrixItemDisplayKeys(item PriceMonitorMatrixItem, headers []Pr
 			if (header.Type == priceSourceOfficial || header.Type == priceSourceModelsDev) && cell.UnavailableReason == "" && !cell.Different {
 				matchingReferenceKeys = append(matchingReferenceKeys, header.Key)
 			}
-			if priceMonitorCellHasComparableDifference(cell) || priceMonitorCellNeedsReview(cell) {
+			if priceMonitorCellHasComparableDifference(cell) || priceMonitorCellNeedsReview(cell) || len(cell.LossKinds) > 0 {
 				displayKeys[header.Key] = struct{}{}
 				hasComparableDifference = true
 			}
@@ -675,8 +655,26 @@ func countPriceMonitorComparisonModels(headers []PriceMonitorSourceHeader, items
 		if matched, _ := priceMonitorMatrixItemDisplayKeys(item, headers, "loss_risk"); matched {
 			counts.LossRisk++
 		}
+		if matched, _ := priceMonitorMatrixItemDisplayKeys(item, headers, "needs_review"); matched {
+			counts.NeedsReview++
+		}
 	}
 	return counts
+}
+
+func countPriceMonitorFlaggedItems(items []PriceMonitorMatrixItem) int {
+	total := 0
+	for _, item := range items {
+		for key, cell := range item.Prices {
+			if key == priceMonitorPlatformKey {
+				continue
+			}
+			if cell.Different || priceMonitorCellNeedsReview(cell) || len(cell.LossKinds) > 0 {
+				total++
+			}
+		}
+	}
+	return total
 }
 
 // priceMonitorAbovePlatformCandidate limits the "priced above platform" comparison to sources that
@@ -686,78 +684,18 @@ func priceMonitorAbovePlatformCandidate(sourceType string) bool {
 	return sourceType == priceSourceChannel || sourceType == priceSourceOfficial
 }
 
-// priceMonitorSourceAbovePlatform reports whether any comparable price dimension of the source is
-// strictly more expensive than the platform configuration. Cells with different billing modes,
-// dynamic expressions or mismatched tier conditions are not comparable and never count as higher.
+// priceMonitorSourceAbovePlatform reports whether any comparable static price
+// dimension of the source is strictly more expensive than the platform
+// configuration. Supports cross-mode token/expression and per_request/fixed()
+// comparisons via the unified quote comparator; dynamic cells never count.
 func priceMonitorSourceAbovePlatform(platform, source PriceMonitorPriceCell) bool {
-	if priceMonitorComparisonIgnores(platform) || priceMonitorComparisonIgnores(source) || platform.Mode != source.Mode {
+	if priceMonitorComparisonIgnores(platform) || priceMonitorComparisonIgnores(source) {
 		return false
 	}
-	switch platform.Mode {
-	case priceMonitorModeToken:
-		return priceMonitorPriceHigher(platform.Input, source.Input) || priceMonitorPriceHigher(platform.Output, source.Output) || priceMonitorLanePriceHigher(priceMonitorComparablePlatformLanes(platform.Lanes), source.Lanes)
-	case priceMonitorModeRequest:
-		return priceMonitorPriceHigher(platform.Price, source.Price)
-	case priceMonitorModeExpression:
-		return priceMonitorTierPriceHigher(platform, source)
-	}
-	return false
-}
-
-// priceMonitorPriceHigher skips dimensions only one side configured, so a price the platform never
-// set is not reported as more expensive.
-func priceMonitorPriceHigher(platform, source *float64) bool {
-	if platform == nil || source == nil {
-		return false
-	}
-	return *source > *platform && !nearlyEqual(*source, *platform)
-}
-
-func priceMonitorLanePriceHigher(platformLanes, sourceLanes []PriceMonitorPriceLane) bool {
-	if len(platformLanes) == 0 || len(sourceLanes) == 0 {
-		return false
-	}
-	platformByKey := make(map[string]*float64, len(platformLanes))
-	for _, lane := range platformLanes {
-		platformByKey[lane.Key] = lane.Price
-	}
-	for _, lane := range sourceLanes {
-		platformPrice, ok := platformByKey[lane.Key]
-		if ok && priceMonitorPriceHigher(platformPrice, lane.Price) {
-			return true
-		}
-	}
-	return false
-}
-
-func priceMonitorTierPriceHigher(platform, source PriceMonitorPriceCell) bool {
-	if !platform.Dynamic && !source.Dynamic && (platform.Expr != "" || platform.Standard != nil) && (source.Expr != "" || source.Standard != nil) {
-		left, leftErr := priceMonitorStandardCellAnalysis(platform)
-		right, rightErr := priceMonitorStandardCellAnalysis(source)
-		if leftErr == nil && rightErr == nil {
-			for _, difference := range billingexpr.CompareStandard(left, right) {
-				if difference.Right > difference.Left {
-					return true
-				}
-			}
-			return false
-		}
-	}
-
-	if platform.Dynamic || source.Dynamic || len(platform.Tiers) == 0 || len(platform.Tiers) != len(source.Tiers) {
-		return false
-	}
-	higher := false
-	for index, platformTier := range platform.Tiers {
-		sourceTier := source.Tiers[index]
-		if platformTier.ConditionVariable != sourceTier.ConditionVariable || platformTier.ConditionOperator != sourceTier.ConditionOperator || !priceMonitorOptionalPriceEqual(platformTier.ConditionValue, sourceTier.ConditionValue) {
-			return false
-		}
-		if priceMonitorPriceHigher(&platformTier.Input, &sourceTier.Input) || priceMonitorPriceHigher(&platformTier.Output, &sourceTier.Output) || priceMonitorLanePriceHigher(platformTier.Lanes, sourceTier.Lanes) {
-			higher = true
-		}
-	}
-	return higher
+	return priceMonitorQuotesStaticHigher(
+		priceMonitorNormalizeQuote(platform, true),
+		priceMonitorNormalizeQuote(source, false),
+	)
 }
 
 // priceMonitorHighestAbovePlatformKey picks the most expensive source among those already known to
@@ -823,6 +761,14 @@ func priceMonitorPriceCellsEqual(left, right PriceMonitorPriceCell) bool {
 	if left.Dynamic || right.Dynamic {
 		return false
 	}
+	if left.UnavailableReason != "" || right.UnavailableReason != "" {
+		return left.UnavailableReason == right.UnavailableReason
+	}
+	leftQuote := priceMonitorNormalizeQuote(left, false)
+	rightQuote := priceMonitorNormalizeQuote(right, false)
+	if leftQuote.Kind == priceMonitorQuoteRequest && rightQuote.Kind == priceMonitorQuoteRequest {
+		return priceMonitorOptionalPriceEqual(leftQuote.RequestPrice, rightQuote.RequestPrice)
+	}
 	if left.Mode == priceMonitorModeExpression && right.Mode == priceMonitorModeExpression && (left.Expr != "" || left.Standard != nil) && (right.Expr != "" || right.Standard != nil) {
 		a, aErr := priceMonitorStandardCellAnalysis(left)
 		b, bErr := priceMonitorStandardCellAnalysis(right)
@@ -836,10 +782,36 @@ func priceMonitorPriceCellsEqual(left, right PriceMonitorPriceCell) bool {
 		}
 		return len(billingexpr.CompareStandard(a, b)) == 0
 	}
-
-	if left.UnavailableReason != "" || right.UnavailableReason != "" {
-		return left.UnavailableReason == right.UnavailableReason
+	if leftQuote.Kind == priceMonitorQuoteToken && rightQuote.Kind == priceMonitorQuoteToken && left.Mode != right.Mode && leftQuote.Standard != nil && rightQuote.Standard != nil {
+		for _, a := range leftQuote.Standard.Segments {
+			for _, b := range rightQuote.Standard.Segments {
+				start := max(a.Min, b.Min)
+				if (a.Max != nil && start > *a.Max) || (b.Max != nil && start > *b.Max) {
+					continue
+				}
+				leftEff := leftQuote.Standard.EffectivePrices(a)
+				rightEff := rightQuote.Standard.EffectivePrices(b)
+				for _, variable := range priceMonitorOrderedTokenVars {
+					leftUsed := leftQuote.explicitTokenVar(variable)
+					rightUsed := rightQuote.explicitTokenVar(variable)
+					if variable != "p" && variable != "c" && !leftUsed && !rightUsed {
+						continue
+					}
+					if leftUsed != rightUsed {
+						return false
+					}
+					if !leftUsed {
+						continue
+					}
+					if !nearlyEqual(leftEff[variable], rightEff[variable]) {
+						return false
+					}
+				}
+			}
+		}
+		return true
 	}
+
 	if left.Mode != right.Mode || left.Dynamic != right.Dynamic || !priceMonitorOptionalPriceEqual(left.Input, right.Input) || !priceMonitorOptionalPriceEqual(left.Output, right.Output) || !priceMonitorOptionalPriceEqual(left.Price, right.Price) || len(left.Lanes) != len(right.Lanes) || len(left.Tiers) != len(right.Tiers) {
 		return false
 	}
@@ -885,101 +857,11 @@ func priceMonitorOptionalPriceEqual(left, right *float64) bool {
 	return nearlyEqual(*left, *right)
 }
 
-func queryPriceMonitorSnapshot(snapshot PriceMonitorSnapshot, query priceMonitorQuery) priceMonitorQueryResult {
-	if query.Page < 1 {
-		query.Page = 1
-	}
-	if query.PageSize < 1 {
-		query.PageSize = 20
-	}
-	if query.PageSize > 200 {
-		query.PageSize = 200
-	}
-	modelFilter := strings.ToLower(strings.TrimSpace(query.Model))
-	fieldFilter := strings.ToLower(strings.TrimSpace(query.Field))
-	sourceFilter := strings.ToLower(strings.TrimSpace(query.Source))
-	filtered := make([]PriceMonitorItem, 0)
-	models := make(map[string]struct{})
-	for _, item := range snapshot.Items {
-		if modelFilter != "" && !strings.HasPrefix(strings.ToLower(item.Model), modelFilter) {
-			continue
-		}
-		if fieldFilter != "" && strings.ToLower(item.Field) != fieldFilter {
-			continue
-		}
-		matchedSources := make([]PriceMonitorSource, 0, len(item.Sources))
-		for _, source := range item.Sources {
-			if sourceFilter != "" && strings.ToLower(source.Type) != sourceFilter && !strings.Contains(strings.ToLower(source.Name), sourceFilter) {
-				continue
-			}
-			source.Type = ""
-			matchedSources = append(matchedSources, source)
-		}
-		if sourceFilter != "" && len(matchedSources) == 0 {
-			continue
-		}
-		item.Sources = matchedSources
-		filtered = append(filtered, item)
-		models[item.Model] = struct{}{}
-	}
-	start := (query.Page - 1) * query.PageSize
-	if start > len(filtered) {
-		start = len(filtered)
-	}
-	end := start + query.PageSize
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-	return priceMonitorQueryResult{
-		CheckedAt:        snapshot.CheckedAt,
-		PasswordExpireAt: snapshot.PasswordExpireAt,
-		Status:           snapshot.Status,
-		Total:            len(filtered),
-		ModelTotal:       len(models),
-		Page:             query.Page,
-		PageSize:         query.PageSize,
-		Items:            filtered[start:end],
-	}
-}
-
-func buildPriceMonitorItems(differences map[string]map[string]dto.DifferenceItem, marketplaceModels map[string]struct{}, sourceTypes map[string]string, sourceModels map[string]map[string]struct{}) []PriceMonitorItem {
-	items := make([]PriceMonitorItem, 0)
-	for modelName, fields := range differences {
-		if _, visible := marketplaceModels[modelName]; !visible {
-			continue
-		}
-		for field, difference := range fields {
-			sources := make([]PriceMonitorSource, 0)
-			for sourceName, value := range difference.Upstreams {
-				if sourceTypes[sourceName] == priceSourceChannel {
-					if enabledModels, ok := sourceModels[sourceName]; ok {
-						if _, enabled := enabledModels[modelName]; !enabled {
-							continue
-						}
-					}
-				}
-				if value == nil || value == "same" || !difference.Confidence[sourceName] {
-					continue
-				}
-				sources = append(sources, PriceMonitorSource{Name: sourceName, Value: value, Type: sourceTypes[sourceName]})
-			}
-			if len(sources) == 0 {
-				continue
-			}
-			sort.Slice(sources, func(i, j int) bool { return sources[i].Name < sources[j].Name })
-			items = append(items, PriceMonitorItem{Model: modelName, Field: field, Platform: difference.Current, Sources: sources})
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Model == items[j].Model {
-			return items[i].Field < items[j].Field
-		}
-		return items[i].Model < items[j].Model
-	})
-	return items
-}
-
 func buildPriceMonitorMatrix(localData map[string]any, sources []pricingSource, marketplaceModels map[string]struct{}, sourceTypes map[string]string) ([]PriceMonitorSourceHeader, []PriceMonitorMatrixItem) {
+	return buildPriceMonitorMatrixWithLoss(localData, sources, marketplaceModels, sourceTypes, nil)
+}
+
+func buildPriceMonitorMatrixWithLoss(localData map[string]any, sources []pricingSource, marketplaceModels map[string]struct{}, sourceTypes map[string]string, contexts map[string]priceMonitorLossContext) ([]PriceMonitorSourceHeader, []PriceMonitorMatrixItem) {
 	sort.Slice(sources, func(i, j int) bool {
 		leftType, rightType := sourceTypes[sources[i].name], sourceTypes[sources[j].name]
 		if leftType != rightType {
@@ -1012,7 +894,7 @@ func buildPriceMonitorMatrix(localData map[string]any, sources []pricingSource, 
 		}
 		platform = priceMonitorBilledPlatformCell(platform, localData, modelName)
 		prices := map[string]PriceMonitorPriceCell{priceMonitorPlatformKey: platform}
-		hasDifference := false
+		keepRow := false
 		for _, source := range sources {
 			// 取不到同名价格的来源不生成单元格：它们的问题是接口或渠道配置，
 			// 写成 missing 会被当成价格差异，污染对比统计。
@@ -1031,7 +913,7 @@ func buildPriceMonitorMatrix(localData map[string]any, sources []pricingSource, 
 			cell, ok := priceMonitorCell(source.data, modelName)
 			if !ok {
 				prices[source.name] = PriceMonitorPriceCell{Different: true, UnavailableReason: priceMonitorUnavailableMissing}
-				hasDifference = true
+				keepRow = true
 				continue
 			}
 			if isUntrustedPriceMonitorSource(source.data, modelName) {
@@ -1040,12 +922,18 @@ func buildPriceMonitorMatrix(localData map[string]any, sources []pricingSource, 
 			}
 			markPriceMonitorDifferences(platform, &cell)
 			if cell.Different || priceMonitorCellNeedsReview(cell) {
-				hasDifference = true
+				keepRow = true
 			}
 			prices[source.name] = cell
 		}
-		if hasDifference {
-			items = append(items, PriceMonitorMatrixItem{Model: modelName, Prices: prices})
+		row := PriceMonitorMatrixItem{Model: modelName, Prices: prices}
+		if len(contexts) > 0 {
+			if applyPriceMonitorRowLossVerdicts(headers, &row, contexts) {
+				keepRow = true
+			}
+		}
+		if keepRow {
+			items = append(items, row)
 		}
 	}
 	return headers, items
@@ -1121,9 +1009,19 @@ func priceMonitorCell(data map[string]any, modelName string) (PriceMonitorPriceC
 		return PriceMonitorPriceCell{Mode: priceMonitorModeExpression, BillingMode: priceMonitorModeExpression, Dynamic: true, UnavailableReason: priceMonitorUnavailableMissing}, true
 	}
 	if mode == billing_setting.BillingModeTieredExpr && strings.TrimSpace(expr) != "" {
-		tiers, dynamic := parsePriceMonitorExpression(expr)
-		analysis, _ := billingexpr.AnalyzeStandard(expr)
-		return PriceMonitorPriceCell{Mode: priceMonitorModeExpression, Expr: strings.TrimSpace(expr), Tiers: tiers, Dynamic: dynamic, Standard: analysis}, true
+		trimmed := strings.TrimSpace(expr)
+		if amount, ok := billingexpr.AnalyzeFixedRequest(trimmed); ok {
+			return PriceMonitorPriceCell{
+				Mode:        priceMonitorModeRequest,
+				BillingMode: priceMonitorModeExpression,
+				Expr:        trimmed,
+				Price:       floatPointer(amount),
+				Dynamic:     false,
+			}, true
+		}
+		tiers, dynamic := parsePriceMonitorExpression(trimmed)
+		analysis, _ := billingexpr.AnalyzeStandard(trimmed)
+		return PriceMonitorPriceCell{Mode: priceMonitorModeExpression, BillingMode: priceMonitorModeExpression, Expr: trimmed, Tiers: tiers, Dynamic: dynamic, Standard: analysis}, true
 	}
 	if raw, ok := valueMap(data["model_price"])[modelName]; ok {
 		if price, valid := asFloat64(raw); valid {
@@ -1153,37 +1051,16 @@ func priceMonitorCell(data map[string]any, modelName string) (PriceMonitorPriceC
 	return cell, true
 }
 
-// priceMonitorBilledPlatformCell 让平台单元格反映计费真正使用的价格，并记下改价用的原始 option 值。
+// priceMonitorBilledPlatformCell 让平台单元格反映计费真正使用的价格。
 //
 // 输出价：补全倍率被系统锁定、或映射表里没有该模型时，计费走 GetCompletionRatio 的内置规则；
-// 只读映射表会得到「没有输出价」，输出维度就不参与亏损判定与保本下限了。
-func priceMonitorBilledPlatformCell(cell PriceMonitorPriceCell, data map[string]any, modelName string) PriceMonitorPriceCell {
+// 只读映射表会得到「没有输出价」，输出维度就不参与亏损判定了。
+func priceMonitorBilledPlatformCell(cell PriceMonitorPriceCell, _ map[string]any, modelName string) PriceMonitorPriceCell {
 	if cell.Mode == priceMonitorModeToken && cell.Input != nil &&
 		(cell.Output == nil || ratio_setting.GetCompletionRatioInfo(modelName).Locked) {
 		cell.Output = floatPointer(*cell.Input * ratio_setting.GetCompletionRatio(modelName))
 	}
-	cell.optionFields = priceMonitorOptionFields(data, modelName)
 	return cell
-}
-
-// priceMonitorOptionFields 读取模型在各改价字段上的原始 option 值（不做任何回退），作为改价请求的
-// expected。不能从展示价倒推：锁定或内置规则下的输出价并不来自 CompletionRatio。
-func priceMonitorOptionFields(data map[string]any, modelName string) map[string]float64 {
-	fields := make(map[string]float64)
-	read := func(field string) {
-		if raw, ok := valueMap(data[field])[modelName]; ok {
-			if value, valid := asFloat64(raw); valid {
-				fields[field] = value
-			}
-		}
-	}
-	read("model_price")
-	read("model_ratio")
-	read("completion_ratio")
-	for _, lane := range priceMonitorRatioLanes {
-		read(lane.field)
-	}
-	return fields
 }
 
 func floatPointer(value float64) *float64 { return &value }

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/requestplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -52,6 +53,40 @@ func mainRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.Ne
 	var pending *dto.RealtimeUsage
 	var terminal error
 	reason := relaycommon.StreamEndReasonHandlerStop
+	var writeFailed bool
+	recordWriteError := func(actor string, err error) {
+		if writeFailed {
+			return
+		}
+		writeFailed = true
+		terminal = err
+		if actor == "downstream" {
+			reason = relaycommon.StreamEndReasonClientGone
+		}
+		info.StreamSession.Termination.Observe(actor, "write", err)
+	}
+	toClient := func(msg []byte) {
+		if writeFailed {
+			return
+		}
+		if err := helper.WssString(c, info.ClientWs, string(msg)); err != nil {
+			recordWriteError("downstream", err)
+			return
+		}
+		info.StreamDiagnostic.WriteDownstreamPayload(msg)
+	}
+	toTarget := func(msg []byte) {
+		if writeFailed {
+			return
+		}
+		if err := helper.WssString(c, info.TargetWs, string(msg)); err != nil {
+			recordWriteError("upstream", err)
+		}
+	}
+	plugins := requestplugin.NewRealtime(c, info, toClient, toTarget)
+	if plugins != nil {
+		defer plugins.Close(info)
+	}
 	// Main permits pauses between WebSocket frames. Its SSE scanner timeout
 	// must not end a compatibility session before the next billable round.
 loop:
@@ -98,6 +133,25 @@ loop:
 				info.StreamSession.Termination.Observe(actor, "protocol", err)
 				break loop
 			}
+			if frame.client && plugins != nil {
+				patched, dropped := plugins.ClientEvent(event.Type, frame.data)
+				if writeFailed {
+					break loop
+				}
+				if dropped {
+					continue
+				}
+				if patched != nil {
+					var patchedEvent dto.RealtimeEvent
+					if err := common.Unmarshal(patched, &patchedEvent); err != nil {
+						terminal = err
+						info.StreamSession.Termination.Observe("gateway", "protocol", err)
+						break loop
+					}
+					event = patchedEvent
+					frame.data = patched
+				}
+			}
 			if frame.client && event.Type == dto.RealtimeEventTypeSessionUpdate && event.Session != nil && event.Session.Tools != nil {
 				info.RealtimeTools = event.Session.Tools
 			}
@@ -109,6 +163,8 @@ loop:
 				info.StreamSession.Termination.Observe("upstream", "provider_error", providerErr)
 				info.StreamStatus.RecordError("upstream websocket error")
 			}
+			var roundUsage *dto.RealtimeUsage
+			var roundQuota int
 			if !frame.client && event.Type == dto.RealtimeEventTypeResponseDone {
 				if event.Response == nil {
 					terminal = errors.New("response.done missing response")
@@ -136,15 +192,18 @@ loop:
 					terminal = err
 					break loop
 				}
-				if err := service.PreWssConsumeQuota(c, info, round); err != nil {
+				var consumeErr error
+				roundQuota, consumeErr = service.PreWssConsumeQuotaAmount(c, info, round)
+				if consumeErr != nil {
 					// Main leaves a failed provider round pending and attempts it
 					// again at close; its accumulated counts include both attempts.
 					if event.Response.Usage != nil {
 						pending = round
 					}
-					terminal = err
+					terminal = consumeErr
 					break loop
 				}
+				roundUsage = round
 				local = &dto.RealtimeUsage{}
 			} else if !frame.client && (event.Type == dto.RealtimeEventTypeSessionCreated || event.Type == dto.RealtimeEventTypeSessionUpdated) {
 				if event.Session != nil {
@@ -170,19 +229,21 @@ loop:
 					break loop
 				}
 			}
+			if !frame.client && plugins != nil {
+				plugins.ServerEvent(event.Type, frame.data, roundUsage, roundQuota)
+				if writeFailed {
+					break loop
+				}
+				continue
+			}
 			target := info.ClientWs
+			actor := "downstream"
 			if frame.client {
 				target = info.TargetWs
+				actor = "upstream"
 			}
 			if err := helper.WssString(c, target, string(frame.data)); err != nil {
-				terminal = err
-				actor := "downstream"
-				if frame.client {
-					actor = "upstream"
-				} else {
-					reason = relaycommon.StreamEndReasonClientGone
-				}
-				info.StreamSession.Termination.Observe(actor, "write", err)
+				recordWriteError(actor, err)
 				break loop
 			}
 			if !frame.client {

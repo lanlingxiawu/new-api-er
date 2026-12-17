@@ -1,6 +1,7 @@
 package auditsecurity
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 func TestSelfSecurityIsolationAndProjection(t *testing.T) {
@@ -132,6 +134,131 @@ func TestSelfSecurityIdentityAndLegacyEvidence(t *testing.T) {
 	require.NoError(t, db.Model(&legacy).Update("occurrences", 101).Error)
 	_, err = GetSelfSecurityAlert(t.Context(), db, 31, legacy.ID)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestSelfSecurityUnreadCountAndReadCursor(t *testing.T) {
+	for _, count := range []int{0, 1, 20, 21, 99, 100, 101} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			db := newWorkerTestDB(t)
+			now := time.Now().Unix()
+			for i := range count {
+				alert := model.SecurityAlert{ID: int64(i + 1), ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - int64(count-i), UpdatedAt: now - int64(count-i)}
+				require.NoError(t, db.Create(&alert).Error)
+			}
+			result, err := CountSelfSecurityAlerts(t.Context(), db, 31, SelfSecurityReadCursor{})
+			require.NoError(t, err)
+			require.Equal(t, min(count, 100), result.Count)
+			if count == 0 {
+				require.Nil(t, result.Latest)
+			} else {
+				require.Equal(t, SelfSecurityReadCursor{UpdatedAt: now - 1, AlertID: int64(count)}, *result.Latest)
+			}
+			if count > 0 {
+				read, err := CountSelfSecurityAlerts(t.Context(), db, 31, *result.Latest)
+				require.NoError(t, err)
+				require.Zero(t, read.Count)
+				require.Nil(t, read.Latest)
+			}
+		})
+	}
+}
+
+func TestSelfSecurityUnreadCursorBoundariesAndIsolation(t *testing.T) {
+	db := newWorkerTestDB(t)
+	now := time.Now().Unix()
+	targetUser, targetRole := 31, 1
+	alerts := []model.SecurityAlert{
+		{ID: 1, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - 20, UpdatedAt: now - 20},
+		{ID: 2, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - 10, UpdatedAt: now - 10},
+		{ID: 3, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - 10, UpdatedAt: now - 10},
+		{ID: 4, ActorID: 32, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now, UpdatedAt: now},
+		{ID: 5, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 1, LastSeen: now, UpdatedAt: now},
+		{ID: 6, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now, UpdatedAt: now, PurgeState: "deleting"},
+		{ID: 7, ActorRole: 0, TargetUserID: &targetUser, TargetRole: &targetRole, Rule: "login_failures", RuleVersion: 2, ResourceType: "account", LastSeen: now - 10, UpdatedAt: now - 10},
+	}
+	require.NoError(t, db.Create(&alerts).Error)
+	result, err := CountSelfSecurityAlerts(t.Context(), db, 31, SelfSecurityReadCursor{UpdatedAt: now - 10, AlertID: 2})
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Count, "same-second higher IDs and the target identity lane are unread")
+	require.Equal(t, SelfSecurityReadCursor{UpdatedAt: now - 10, AlertID: 7}, *result.Latest)
+	result, err = CountSelfSecurityAlerts(t.Context(), db, 31, SelfSecurityReadCursor{UpdatedAt: now - 10, AlertID: 3})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.Count)
+	require.EqualValues(t, 7, result.Latest.AlertID)
+	other, err := CountSelfSecurityAlerts(t.Context(), db, 32, SelfSecurityReadCursor{})
+	require.NoError(t, err)
+	require.Equal(t, 1, other.Count)
+	require.EqualValues(t, 4, other.Latest.AlertID)
+	for _, invalid := range []struct {
+		userID int
+		cursor SelfSecurityReadCursor
+	}{
+		{0, SelfSecurityReadCursor{}},
+		{31, SelfSecurityReadCursor{UpdatedAt: 1}},
+		{31, SelfSecurityReadCursor{AlertID: 1}},
+		{31, SelfSecurityReadCursor{UpdatedAt: -1, AlertID: 1}},
+	} {
+		_, err := CountSelfSecurityAlerts(t.Context(), db, invalid.userID, invalid.cursor)
+		require.ErrorIs(t, err, ErrSelfSecurityParams)
+	}
+}
+
+func TestSelfSecurityUnreadDoesNotReturnPartialCountOnCancellation(t *testing.T) {
+	db := newWorkerTestDB(t)
+	now := time.Now().Unix()
+	require.NoError(t, db.Create(&model.SecurityAlert{ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now, UpdatedAt: now}).Error)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	result, err := CountSelfSecurityAlerts(ctx, db, 31, SelfSecurityReadCursor{})
+	require.Error(t, err)
+	require.Zero(t, result.Count)
+	require.Nil(t, result.Latest)
+}
+
+func TestSelfSecurityUnreadIncludesLateArrivingOldEvent(t *testing.T) {
+	db := newWorkerTestDB(t)
+	now := time.Now().Unix()
+	require.NoError(t, db.Create(&model.SecurityAlert{ID: 1, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - 10, UpdatedAt: now - 10}).Error)
+	cursor := SelfSecurityReadCursor{UpdatedAt: now - 10, AlertID: 1}
+	read, err := CountSelfSecurityAlerts(t.Context(), db, 31, cursor)
+	require.NoError(t, err)
+	require.Zero(t, read.Count)
+	require.NoError(t, db.Create(&model.SecurityAlert{ID: 2, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - 100, UpdatedAt: now}).Error)
+	unread, err := CountSelfSecurityAlerts(t.Context(), db, 31, cursor)
+	require.NoError(t, err)
+	require.Equal(t, 1, unread.Count, "detection time, not the old event time, determines whether a new alert is unread")
+	require.Equal(t, int64(2), unread.Latest.AlertID)
+}
+
+func TestSelfSecurityUnreadRecursWhenAlertAdvances(t *testing.T) {
+	db := newWorkerTestDB(t)
+	now := time.Now().Unix()
+	alert := model.SecurityAlert{ID: 1, ActorID: 31, ActorRole: 1, Rule: "session_reuse", RuleVersion: 2, LastSeen: now - 20, UpdatedAt: now - 20}
+	require.NoError(t, db.Create(&alert).Error)
+	cursor := SelfSecurityReadCursor{UpdatedAt: alert.UpdatedAt, AlertID: alert.ID}
+	read, err := CountSelfSecurityAlerts(t.Context(), db, 31, cursor)
+	require.NoError(t, err)
+	require.Zero(t, read.Count)
+	require.NoError(t, db.Model(&alert).Update("updated_at", now-10).Error)
+	unread, err := CountSelfSecurityAlerts(t.Context(), db, 31, cursor)
+	require.NoError(t, err)
+	require.Equal(t, 1, unread.Count)
+	require.Equal(t, SelfSecurityReadCursor{UpdatedAt: now - 10, AlertID: alert.ID}, *unread.Latest)
+}
+
+func TestSelfSecurityUpdatedIndexUpgradeAndRestart(t *testing.T) {
+	db := newWorkerTestDB(t)
+	for _, name := range []string{"idx_sec_customer_updated", "idx_sec_target_updated"} {
+		require.True(t, db.Migrator().HasIndex(&model.SecurityAlert{}, name))
+		require.NoError(t, db.Migrator().DropIndex(&model.SecurityAlert{}, name))
+	}
+	require.NoError(t, model.MigrateAuditSecurity(t.Context(), db))
+	for _, name := range []string{"idx_sec_customer_updated", "idx_sec_target_updated"} {
+		require.True(t, db.Migrator().HasIndex(&model.SecurityAlert{}, name))
+	}
+	ddl := &migrationDDLLog{Interface: gormlogger.Default.LogMode(gormlogger.Silent)}
+	require.NoError(t, model.MigrateAuditSecurity(t.Context(), db.Session(&gorm.Session{Logger: ddl})))
+	require.Empty(t, ddl.statements)
 }
 
 func TestSelfSecurityPaginationAndCursorScope(t *testing.T) {

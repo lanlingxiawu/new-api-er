@@ -32,7 +32,7 @@ func TestParseQuotaExportRequest(t *testing.T) {
 		{"null field", `{"filters":{"start_timestamp":10,"end_timestamp":20,"username":null}}`, common.RoleAdminUser, false},
 		{"unknown field", `{"filters":{"start_timestamp":10,"end_timestamp":20,"columns":["id"]}}`, common.RoleAdminUser, false},
 		{"data source", `{"data_source":"quota","filters":{"start_timestamp":10,"end_timestamp":20}}`, common.RoleAdminUser, false},
-		{"mode", `{"mode":"summary","filters":{"start_timestamp":10,"end_timestamp":20}}`, common.RoleAdminUser, false},
+		{"mode", `{"mode":"summary","summary_dims":["date"],"filters":{"start_timestamp":10,"end_timestamp":20}}`, common.RoleAdminUser, true},
 		{"admin token", `{"filters":{"start_timestamp":10,"end_timestamp":20,"token_id":1}}`, common.RoleAdminUser, false},
 		{"admin node", `{"filters":{"start_timestamp":10,"end_timestamp":20,"node_name":"a"}}`, common.RoleAdminUser, false},
 		{"long text", `{"filters":{"start_timestamp":10,"end_timestamp":20,"username":"` + longName + `"}}`, common.RoleAdminUser, false},
@@ -82,6 +82,40 @@ func TestParseQuotaExportRequest(t *testing.T) {
 				require.True(t, opts.Header)
 				require.True(t, opts.CSVBOM)
 			}
+		})
+	}
+}
+
+func TestParseQuotaExportSummaryMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		mode string
+		dims []string
+		ok   bool
+	}{
+		{"default", `{}`, model.LogExportModeDetail, nil, true},
+		{"detail", `{"mode":"detail","summary_dims":[]}`, model.LogExportModeDetail, []string{}, true},
+		{"summary", `{"mode":"summary","summary_dims":["model_name","date"]}`, model.LogExportModeSummary, []string{"date", "model_name"}, true},
+		{"both", `{"mode":"both","summary_dims":["token_name","channel_name"]}`, model.LogExportModeBoth, []string{"token_name", "channel_name"}, true},
+		{"summary without dimensions", `{"mode":"summary"}`, "", nil, false},
+		{"detail with dimensions", `{"mode":"detail","summary_dims":["date"]}`, "", nil, false},
+		{"unknown mode", `{"mode":"other","summary_dims":["date"]}`, "", nil, false},
+		{"null mode", `{"mode":null}`, "", nil, false},
+		{"null dimensions", `{"mode":"detail","summary_dims":null}`, "", nil, false},
+		{"unknown dimension", `{"mode":"summary","summary_dims":["username"]}`, "", nil, false},
+		{"duplicate dimension", `{"mode":"both","summary_dims":["date","date"]}`, "", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newRawCtx(t, http.MethodPost, "/api/data/quota/export/jobs", tc.body)
+			mode, dims, err := parseQuotaExportSummaryMode(c)
+			if !tc.ok {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.mode, mode)
+			require.Equal(t, tc.dims, dims)
 		})
 	}
 }

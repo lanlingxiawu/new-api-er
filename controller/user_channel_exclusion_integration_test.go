@@ -43,7 +43,7 @@ func newExclusionHTTPFixture(t *testing.T) *exclusionHTTPFixture {
 	t.Cleanup(func() { constant.ErrorLogEnabled = previousErrors })
 	f := &exclusionHTTPFixture{billing: newResponsesWSBillingTest(t, `tier("request", fixed(0.000002))`, func(*websocket.Conn, *http.Request) {})}
 	require.NoError(t, model.DB.AutoMigrate(&model.UserChannelExclusion{}, &model.UserChannelExclusionCleanup{}, &model.SystemTaskLock{}, &model.CasbinRule{}, &model.AuthzRole{}))
-	require.NoError(t, model.DB.AutoMigrate(&model.ChannelCostConfig{}, &model.ChannelCreator{}, &model.ChannelDailyUsage{}, &model.ChannelLimitPeriodUsage{}, &model.PlatformChannelDailyStat{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.ChannelCostConfig{}, &model.ChannelCostMonitor{}, &model.ChannelCreator{}, &model.ChannelDailyUsage{}, &model.ChannelLimitPeriodUsage{}, &model.PlatformChannelDailyStat{}))
 	require.NoError(t, model.LOG_DB.AutoMigrate(&model.AuditLog{}))
 	require.NoError(t, authz.Init(model.DB))
 	require.NoError(t, model.DB.Model(f.billing.user).Update("quota", 1000000000).Error)

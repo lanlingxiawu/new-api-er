@@ -946,9 +946,10 @@ func AdminUpsertChannelCost(c *gin.Context) {
 		return
 	}
 	if err := model.UpsertChannelCostConfig(req.ChannelId, req.CostRatio, req.Remark, model.RequestAuditChanges(c)); err != nil {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		channelCostMonitorApiError(c, err)
 		return
 	}
+	recordChannelCostMonitorLock(c, req.ChannelId)
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
@@ -960,9 +961,10 @@ func AdminDeleteChannelCost(c *gin.Context) {
 		return
 	}
 	if err := model.DeleteChannelCostConfig(channelId, model.RequestAuditChanges(c)); err != nil {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		channelCostMonitorApiError(c, err)
 		return
 	}
+	recordChannelCostMonitorLock(c, channelId)
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 

@@ -47,7 +47,7 @@ func TestAutomaticAccountResponseIsBoundedAndIdempotent(t *testing.T) {
 		require.NoError(t, db.Create(&u).Error)
 		e := compromiseEvent(fmt.Sprint(tc.id), tc.id, tc.at, "8.8.8.8", "auth.session_refresh_reuse")
 		e.ActorRole = 0 // Verified replay identifies the account but has no trusted caller role.
-		require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{e}, state, operation_setting.GetAuditSecuritySetting()))
+		require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(e), e}, state, operation_setting.GetAuditSecuritySetting()))
 	}
 	w := worker{db: db}
 	require.NoError(t, w.processAccountResponses(ctx))
@@ -149,7 +149,7 @@ func TestManualAccountResponseChecksCurrentOperatorAndReturnsReceipt(t *testing.
 	cfg := operation_setting.DefaultAuditSecuritySetting()
 	for _, id := range []int{202, 203} {
 		e := compromiseEvent(fmt.Sprint("replay-", id), id, time.Now().Unix(), "8.8.8.8", "auth.session_refresh_reuse")
-		require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{e}, state, cfg))
+		require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(e), e}, state, cfg))
 	}
 	identity := model.AuthSessionIdentity{UserID: 201, UserAuthVersion: 5}
 	var alert model.SecurityAlert

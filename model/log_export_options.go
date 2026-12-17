@@ -26,13 +26,19 @@ func LogExportChannelOptions(ctx context.Context, keyword, cursor string) ([]Log
 		}
 	}
 	keyword = strings.TrimSpace(keyword)
+	id, idErr := strconv.Atoi(strings.TrimPrefix(keyword, "#"))
+	if idErr == nil && id == 0 {
+		if after == 0 {
+			return []LogExportFilterOption{{Value: "0", Label: "0"}}, "", nil
+		}
+		return []LogExportFilterOption{}, "", nil
+	}
 	query := DB.WithContext(ctx).Model(&Channel{}).Select("id, name").Where("id > ?", after).Order("id")
 	items := make([]LogExportFilterOption, 0, 50)
 	if keyword != "" {
 		pattern := "%" + strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(strings.ToLower(keyword)) + "%"
 		query = query.Where("LOWER(name) LIKE ? ESCAPE '!'", pattern)
 	}
-	id, idErr := strconv.Atoi(strings.TrimPrefix(keyword, "#"))
 	if idErr == nil && id > 0 {
 		query = query.Where("id <> ?", id)
 	}
@@ -73,31 +79,55 @@ func LogExportChannelOptions(ctx context.Context, keyword, cursor string) ([]Log
 	return items, next, nil
 }
 
-// LogExportNameOptions pages distinct catalog names in the same order as its cursor.
-func LogExportNameOptions(ctx context.Context, field, keyword, cursor, username string) ([]LogExportFilterOption, string, error) {
-	query := DB.WithContext(ctx)
-	var column string
-	switch field {
-	case "model_name":
-		column = "model"
-		query = query.Model(&Ability{})
-	case "token_name":
-		column = "name"
-		query = query.Model(&Token{})
-		if username != "" {
-			owner := DB.Model(&User{}).Select("id").Where("username = ?", username)
-			query = query.Where("user_id IN (?)", owner)
-		}
-	default:
-		return nil, "", ErrEmployeeExportInvalid
+// LogExportModelOptions pages model metadata, optionally restricted to usable groups.
+func LogExportModelOptions(ctx context.Context, keyword, cursor string, groups []string) ([]LogExportFilterOption, string, error) {
+	if groups != nil && len(groups) == 0 {
+		return []LogExportFilterOption{}, "", nil
 	}
-	query = query.Where(column+" > ?", cursor)
+	query := DB.WithContext(ctx).Model(&Ability{}).Where("model > ?", cursor)
+	if groups != nil {
+		query = query.Where(commonGroupCol+" IN ?", groups)
+	}
 	if search := strings.ToLower(strings.TrimSpace(keyword)); search != "" {
 		pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(search)
-		query = query.Where("LOWER("+column+") LIKE ? ESCAPE '!'", "%"+pattern+"%")
+		query = query.Where("LOWER(model) LIKE ? ESCAPE '!'", "%"+pattern+"%")
 	}
 	var names []string
-	if err := query.Distinct(column).Order(column).Limit(51).Pluck(column, &names).Error; err != nil {
+	if err := query.Distinct("model").Order("model").Limit(51).Pluck("model", &names).Error; err != nil {
+		return nil, "", err
+	}
+	next := ""
+	if len(names) > 50 {
+		names = names[:50]
+		next = names[49]
+	}
+	items := make([]LogExportFilterOption, 0, len(names))
+	for _, name := range names {
+		items = append(items, LogExportFilterOption{Value: name, Label: name})
+	}
+	return items, next, nil
+}
+
+// LogExportNameOptions pages distinct catalog names in the same order as its cursor.
+func LogExportNameOptions(ctx context.Context, field, keyword, cursor, username string) ([]LogExportFilterOption, string, error) {
+	if field == "model_name" {
+		return LogExportModelOptions(ctx, keyword, cursor, nil)
+	}
+	if field != "token_name" {
+		return nil, "", ErrEmployeeExportInvalid
+	}
+	query := DB.WithContext(ctx).Model(&Token{})
+	if username != "" {
+		owner := DB.Model(&User{}).Select("id").Where("username = ?", username)
+		query = query.Where("user_id IN (?)", owner)
+	}
+	query = query.Where("name > ?", cursor)
+	if search := strings.ToLower(strings.TrimSpace(keyword)); search != "" {
+		pattern := strings.NewReplacer("!", "!!", "%", "!%", "_", "!_").Replace(search)
+		query = query.Where("LOWER(name) LIKE ? ESCAPE '!'", "%"+pattern+"%")
+	}
+	var names []string
+	if err := query.Distinct("name").Order("name").Limit(51).Pluck("name", &names).Error; err != nil {
 		return nil, "", err
 	}
 	next := ""

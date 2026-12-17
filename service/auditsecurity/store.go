@@ -535,11 +535,15 @@ func loadCorrelationHistory(tx *gorm.DB, e model.SecurityEvent, high bool) ([]mo
 		} else if e.IP != "" {
 			queries = append(queries, q.Session(&gorm.Session{}).Where("ip = ?", e.IP))
 		}
-	case e.Action == "auth.recovery_requested" || e.Action == "auth.access_denied":
+	case e.Action == "auth.recovery_requested" || e.Action == "auth.access_denied" || e.Action == "auth.session_refresh_reuse":
 		if e.Action == "auth.recovery_requested" {
 			window = 600
 		}
-		queries = append(queries, tx.Where("subject_ref = ? AND action = ? AND visibility = ?", e.SubjectRef, e.Action, e.Visibility))
+		q := tx.Where("subject_ref = ? AND action = ? AND visibility = ?", e.SubjectRef, e.Action, e.Visibility)
+		if e.Action == "auth.session_refresh_reuse" {
+			q = q.Where("actor_id = ? AND actor_role = ?", e.ActorID, e.ActorRole)
+		}
+		queries = append(queries, q)
 	}
 	var history []model.SecurityEvent
 	truncated := false

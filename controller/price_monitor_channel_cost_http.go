@@ -12,7 +12,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 // maxPriceMonitorCostRatio 只拦明显的误输入（多打一个 0），不是业务上限。
@@ -33,6 +32,7 @@ func GetPriceMonitorChannelCosts(c *gin.Context) {
 
 type priceMonitorCostRatioRequest struct {
 	CostRatio *float64 `json:"cost_ratio"`
+	Source    string   `json:"source"`
 }
 
 // UpdatePriceMonitorChannelCostRatio 在巡检页修改渠道成本系数（「采用上游倍率」与手动修改共用）。
@@ -58,19 +58,26 @@ func UpdatePriceMonitorChannelCostRatio(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgPriceMonitorChannelUnavailable)
 		return
 	}
-	config := model.ChannelCostConfig{}
-	err = model.DB.Select("cost_ratio", "remark").Where("channel_id = ?", channelId).Take(&config).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		config.CostRatio = 1
-		err = nil
-	}
+	config, err := model.GetChannelCostConfig(channelId)
 	if err != nil {
-		// 读不到现有备注就不写：写入会用空备注覆盖它。
 		logger.LogError(c, "price monitor failed to read channel cost config: "+err.Error())
 		common.ApiErrorI18n(c, i18n.MsgRetryLater)
 		return
 	}
-	if err := model.UpsertChannelCostConfig(channelId, costRatio, config.Remark, model.RequestAuditChanges(c)); err != nil {
+	if request.Source != "" && request.Source != "manual" && request.Source != "upstream" {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	if request.Source == "upstream" {
+		err = model.AdoptChannelCostUpstreamRatio(channelId, costRatio, config.Revision, priceMonitorRatioSourceFingerprint(channel), model.RequestAuditChanges(c))
+	} else {
+		err = model.UpdateChannelCostConfig(channelId, costRatio, config.Revision, true, model.RequestAuditChanges(c))
+	}
+	if errors.Is(err, model.ErrChannelCostRevisionConflict) {
+		common.ApiErrorI18n(c, i18n.MsgChannelCostMonitorRevisionConflict)
+		return
+	}
+	if err != nil {
 		logger.LogError(c, "price monitor failed to update channel cost ratio: "+err.Error())
 		common.ApiErrorI18n(c, i18n.MsgRetryLater)
 		return
@@ -79,7 +86,11 @@ func UpdatePriceMonitorChannelCostRatio(c *gin.Context) {
 		"channel_id": channelId,
 		"from":       config.CostRatio,
 		"to":         costRatio,
+		"source":     request.Source,
 	})
+	if request.Source != "upstream" {
+		recordChannelCostMonitorLock(c, channelId)
+	}
 	refreshed := refreshPriceMonitorAfterChange(c)
 	var item *PriceMonitorChannelCost
 	for _, cost := range priceMonitorChannelCostList(getPriceMonitorStore().Get()) {

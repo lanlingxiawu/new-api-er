@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
@@ -48,10 +50,77 @@ func quotaColumn(t *testing.T, header []string, name string) int {
 
 func TestQuotaExportColumnsFollowRole(t *testing.T) {
 	admin := QuotaExportColumns(common.RoleAdminUser)
+	require.Contains(t, admin, "channel_name")
+	require.Less(t, slices.Index(admin, "channel_id"), slices.Index(admin, "channel_name"))
 	require.NotContains(t, admin, "token_id")
 	require.NotContains(t, admin, "node_name")
 	root := QuotaExportColumns(common.RoleRootUser)
 	require.Equal(t, append(append([]string{}, admin...), "token_id", "node_name"), root)
+}
+
+func TestQuotaExportChannelNameMapping(t *testing.T) {
+	requireDB(t)
+	channel := mkChannel(t, nil)
+	username := uniq("qchannel")
+	at := usedataUniqTime()
+	missingID := nextTestID()
+	for _, channelID := range []int{channel.Id, missingID, 0, channel.Id} {
+		mkQuotaData(t, func(q *QuotaData) {
+			q.Username = username
+			q.CreatedAt = at
+			q.ChannelID = channelID
+		})
+	}
+	user := mkUser(t, func(u *User) { u.Role = common.RoleAdminUser })
+	job := quotaExportJob(user, at, at, &QuotaExportFilter{Username: username})
+	reader, err := newQuotaExportReader(job)
+	require.NoError(t, err)
+	batch, err := reader.Read(context.Background(), at, at, nil, 10)
+	require.NoError(t, err)
+	require.Len(t, batch.Rows, 4)
+	idAt := quotaColumn(t, reader.Header(), "渠道 ID")
+	nameAt := quotaColumn(t, reader.Header(), "渠道名称")
+	require.Equal(t, channel.Name, batch.Rows[0].Values[nameAt])
+	require.Equal(t, strconv.Itoa(channel.Id), batch.Rows[0].Values[idAt])
+	require.Empty(t, batch.Rows[1].Values[nameAt])
+	require.Equal(t, strconv.Itoa(missingID), batch.Rows[1].Values[idAt])
+	require.Empty(t, batch.Rows[2].Values[nameAt])
+	require.Equal(t, "0", batch.Rows[2].Values[idAt])
+	require.Equal(t, channel.Name, batch.Rows[3].Values[nameAt])
+}
+
+func TestQuotaExportChannelNameQueryFailureDoesNotPoisonCache(t *testing.T) {
+	if DB == nil {
+		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+		require.NoError(t, err)
+		require.NoError(t, db.AutoMigrate(&Channel{}))
+		previous := DB
+		DB = db
+		t.Cleanup(func() {
+			DB = previous
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			require.NoError(t, sqlDB.Close())
+		})
+	}
+	channel := mkChannel(t, nil)
+	previousRate := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = previousRate })
+	reader, err := newQuotaExportReader(&LogExportJob{
+		Columns: []string{"channel_id", "channel_name"},
+		Options: LogExportOptions{Timezone: "UTC"},
+	})
+	require.NoError(t, err)
+	rows := []QuotaData{{ChannelID: channel.Id}}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, reader.resolveChannelNames(cancelled, rows), context.Canceled)
+	require.NoError(t, reader.resolveChannelNames(context.Background(), rows))
+	values, err := reader.render(&rows[0])
+	require.NoError(t, err)
+	require.Equal(t, channel.Name, values[quotaColumn(t, reader.Header(), "渠道名称")])
 }
 
 func TestWriteQuotaExportRejectsForeignShape(t *testing.T) {
@@ -438,38 +507,126 @@ func TestQuotaExportListIsolationAndGrants(t *testing.T) {
 	require.True(t, stored.MatchesSource(&LogExportJob{DataSource: LogExportDataQuota}))
 }
 
+func TestQuotaExportEmployeeTemplateScopeAndGrants(t *testing.T) {
+	employee, customer, _ := employeeExportFixture(t)
+	enableRedis(t)
+	fastExportSettings(t, func(s *operation_setting.LogExportSetting) { s.EmployeeExportEnabled = true })
+	second := mkUser(t, func(u *User) { u.InviterId = employee.Id })
+	outsider := mkUser(t, nil)
+	channel := mkChannel(t, nil)
+	tpl := &EmployeeExportTemplate{
+		Name: uniq("employee-quota-worker"), DataSource: LogExportDataQuota, Enabled: true,
+		Columns: []string{"username", "user_id", "channel_id", "channel_name", "quota"},
+		Format:  LogExportFormatCSVGz, Mode: LogExportModeDetail,
+		AllowedFilters: []string{"model_name"}, Options: LogExportOptions{Header: true, Timezone: "UTC"},
+	}
+	require.NoError(t, SaveEmployeeExportTemplate(context.Background(), tpl, employee.Id))
+	t.Cleanup(func() { DB.Delete(&EmployeeExportTemplate{}, tpl.Id) })
+	at := usedataUniqTime()
+	modelName := uniq("qemployee")
+	for _, user := range []*User{customer, second, outsider} {
+		mkQuotaData(t, func(q *QuotaData) {
+			q.UserID = user.Id
+			q.Username = user.Username
+			q.ModelName = modelName
+			q.CreatedAt = at
+			q.ChannelID = channel.Id
+		})
+	}
+	job := quotaExportJob(employee, at, at, &QuotaExportFilter{ModelName: modelName})
+	job.Columns = tpl.Columns
+	job.EmployeeScope = &EmployeeExportScope{TemplateKey: tpl.Key, TemplateName: tpl.Name, TemplateVersion: tpl.Version, CustomerIDs: []int{customer.Id, second.Id}}
+	require.NoError(t, runExportJob(t, job))
+	require.EqualValues(t, 2, job.RowCount)
+	rows, _ := readCSVGz(t, job.Parts[0].Path)
+	require.Equal(t, []string{"用户名", "用户 ID", "渠道 ID", "渠道名称", "消耗额度（美元）"}, rows[0])
+	require.Len(t, rows, 3)
+	for _, row := range rows[1:] {
+		require.NotEqual(t, outsider.Username, row[0])
+		require.Equal(t, channel.Name, row[3])
+	}
+
+	own := LogExportAccess{UserID: employee.Id, Role: common.RoleCommonUser, Scope: "employee"}
+	view, operate := own.Permissions(job)
+	require.True(t, view)
+	require.True(t, operate)
+	other := LogExportAccess{UserID: outsider.Id, Role: common.RoleCommonUser, Scope: "employee"}
+	view, operate = other.Permissions(job)
+	require.False(t, view)
+	require.False(t, operate)
+	admin := LogExportAccess{UserID: outsider.Id, Role: common.RoleAdminUser, Scope: "quota_admin"}
+	view, operate = admin.Permissions(job)
+	require.True(t, view)
+	require.True(t, operate)
+	usage := LogExportAccess{UserID: employee.Id, Role: common.RoleCommonUser, Scope: "usage_self"}
+	_, operate = usage.Permissions(job)
+	require.False(t, operate)
+
+	token, err := CreateManagedLogExportDownloadTokenForJob(job, employee.Id, 1, "employee")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = common.RedisDel(logExportDLTokenKeyPfx + token) })
+	raw, err := common.RedisGet(logExportDLTokenKeyPfx + token)
+	require.NoError(t, err)
+	grant := &LogExportDownloadGrant{}
+	require.NoError(t, common.UnmarshalJsonStr(raw, grant))
+	require.Equal(t, 5, grant.Version)
+	require.Equal(t, LogExportDataQuota, grant.DataSource)
+	require.True(t, grant.MatchesSource(job))
+	consumed, err := ConsumeManagedLogExportDownloadToken(token)
+	require.NoError(t, err)
+	require.Equal(t, 5, consumed.Version)
+	usageJob := *job
+	usageJob.DataSource = LogExportDataUsage
+	require.False(t, grant.MatchesSource(&usageJob))
+	adminJob := *job
+	adminJob.EmployeeScope = nil
+	require.False(t, grant.MatchesSource(&adminJob))
+
+	require.NoError(t, DB.Model(&EmployeeExportTemplate{}).Where("id = ?", tpl.Id).Update("enabled", false).Error)
+	require.ErrorIs(t, ValidateEmployeeExportJob(context.Background(), job), ErrEmployeeExportAccess)
+}
+
 func TestQuotaExportCreatedAtPlan(t *testing.T) {
 	requireDB(t)
 	if !common.UsingMainDatabase(common.DatabaseTypeMySQL) && !common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
 		t.Skip("created_at plan is checked on MySQL and PostgreSQL")
 	}
-	statement := DB.Session(&gorm.Session{DryRun: true}).Table("quota_data").
-		Select("id").
-		Where("created_at >= ? AND created_at <= ?", int64(1), int64(2)).
-		Order("created_at").Order("id").Limit(10).
-		Find(&[]QuotaData{}).Statement
-	explained := DB.Dialector.Explain(statement.SQL.String(), statement.Vars...)
-	prefix := "EXPLAIN "
-	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		prefix = "EXPLAIN FORMAT=TRADITIONAL "
+	queries := map[string]*gorm.DB{
+		"admin": DB.Table("quota_data").Where("created_at >= ? AND created_at <= ?", int64(1), int64(2)),
+		"employee": DB.Table("quota_data").Where("created_at >= ? AND created_at <= ?", int64(1), int64(2)).
+			Where("user_id IN ?", []int{10, 11}).
+			Where("created_at > ? OR (created_at = ? AND id > ?)", int64(1), int64(1), 20),
 	}
-	var plan []map[string]any
-	require.NoError(t, DB.Raw(prefix+explained).Scan(&plan).Error)
-	for _, row := range plan {
-		for key, value := range row {
-			if raw, ok := value.([]byte); ok {
-				row[key] = string(raw)
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			statement := query.Session(&gorm.Session{DryRun: true}).
+				Select("id").
+				Order("created_at").Order("id").Limit(10).
+				Find(&[]QuotaData{}).Statement
+			explained := DB.Dialector.Explain(statement.SQL.String(), statement.Vars...)
+			prefix := "EXPLAIN "
+			if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+				prefix = "EXPLAIN FORMAT=TRADITIONAL "
 			}
-		}
-	}
-	encoded, err := common.Marshal(plan)
-	require.NoError(t, err)
-	t.Logf("quota_data plan: %s -- %s", explained, encoded)
-	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		require.NotEmpty(t, plan)
-		require.NotEqual(t, "ALL", fmt.Sprint(plan[0]["type"]), "created_at range must not full-scan quota_data")
-	} else {
-		require.NotContains(t, string(encoded), "Seq Scan")
+			var plan []map[string]any
+			require.NoError(t, DB.Raw(prefix+explained).Scan(&plan).Error)
+			for _, row := range plan {
+				for key, value := range row {
+					if raw, ok := value.([]byte); ok {
+						row[key] = string(raw)
+					}
+				}
+			}
+			encoded, err := common.Marshal(plan)
+			require.NoError(t, err)
+			t.Logf("quota_data plan: %s -- %s", explained, encoded)
+			if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+				require.NotEmpty(t, plan)
+				require.NotEqual(t, "ALL", fmt.Sprint(plan[0]["type"]), "created_at range must not full-scan quota_data")
+			} else {
+				require.NotContains(t, string(encoded), "Seq Scan")
+			}
+		})
 	}
 }
 

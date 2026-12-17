@@ -1192,6 +1192,49 @@ func countScopedOld(userID int, ts int64) (int64, error) {
 	return n, err
 }
 
+func TestDeleteOldLog_PreservesTopup(t *testing.T) {
+	requireLogDB(t)
+	uid := nextTestID()
+	logCleanupUser(t, uid)
+	cutoff := int64(40)
+	ctx := context.Background()
+	before, err := CountOldLog(ctx, cutoff)
+	require.NoError(t, err)
+
+	for _, logType := range []int{LogTypeUnknown, LogTypeConsume, LogTypeManage, LogTypeSystem, LogTypeError, LogTypeRefund} {
+		mkLogRow(t, func(l *Log) { l.UserId, l.CreatedAt, l.Type = uid, 10, logType })
+	}
+	mkLogRow(t, func(l *Log) { l.UserId, l.CreatedAt, l.Type = uid, 20, LogTypeTopup })
+	mkLogRow(t, func(l *Log) { l.UserId, l.CreatedAt, l.Type = uid, 30, LogTypeTopup })
+
+	total, err := CountOldLog(ctx, cutoff)
+	require.NoError(t, err)
+	assert.Equal(t, before+6, total)
+	if before != 0 {
+		t.Log("shared log database already has old deletable rows; deletion is covered by the isolated cleanup test")
+		return
+	}
+	deleted, err := DeleteOldLogBatch(ctx, cutoff, 2)
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, deleted)
+	for {
+		n, err := DeleteOldLogBatch(ctx, cutoff, 10)
+		require.NoError(t, err)
+		if n == 0 {
+			break
+		}
+	}
+	var types []int
+	require.NoError(t, LOG_DB.Model(&Log{}).Where("user_id = ?", uid).Order("id").Pluck("type", &types).Error)
+	assert.Equal(t, []int{LogTypeTopup, LogTypeTopup}, types)
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = DeleteOldLogBatch(cancelled, cutoff, 10)
+	assert.Error(t, err)
+	assert.Equal(t, []int{LogTypeTopup, LogTypeTopup}, types)
+}
+
 func TestGetLogTraceByRequestId(t *testing.T) {
 	requireLogDB(t)
 	requestID := uniq("trace-request")

@@ -313,7 +313,7 @@ export function LogSettingsSection(props: LogSettingsSectionProps) {
                       </FormControl>
                       <FormDescription>
                         {t(
-                          'Audit records older than this are removed when the log cleanup task runs. Enter 0 to keep them forever.'
+                          'Audit records older than this are removed when the log cleanup task runs. Balance and top-up records are always kept. Enter 0 to keep them forever.'
                         )}
                       </FormDescription>
                       <FormMessage />

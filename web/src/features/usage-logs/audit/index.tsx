@@ -21,8 +21,13 @@ import { useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getUserProfile } from '@/features/profile/api'
+import {
+  auditPendingScope,
+  useSelfSecurityUnread,
+} from '@/hooks/use-audit-pending-badge'
 import {
   ADMIN_PERMISSION_RESOURCES,
   ADMIN_PERMISSION_ACTIONS,
@@ -47,6 +52,9 @@ export function AuditLogs(
 ) {
   const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
+  const personalUnread = useSelfSecurityUnread(
+    auditPendingScope(user) === 'my-security'
+  )
   const queryClient = useQueryClient()
   const [localSearch, setLocalSearch] = useState<AuditSearch>({})
   const search = props.search ?? localSearch
@@ -214,7 +222,21 @@ export function AuditLogs(
             {canReadCustomers && (
               <TabsTrigger value='customers'>{t('My Customers')}</TabsTrigger>
             )}
-            <TabsTrigger value='my-security'>{t('My security')}</TabsTrigger>
+            <TabsTrigger
+              value='my-security'
+              aria-label={
+                personalUnread.badge
+                  ? `${t('My security')}: ${personalUnread.badge.label}`
+                  : undefined
+              }
+            >
+              {t('My security')}
+              {personalUnread.badge && (
+                <Badge className='shrink-0 px-1 py-0 text-xs'>
+                  {personalUnread.badge.value}
+                </Badge>
+              )}
+            </TabsTrigger>
             {canReadSecurity && !accessRevoked && (
               <TabsTrigger value='security'>
                 {t('Security monitoring')}

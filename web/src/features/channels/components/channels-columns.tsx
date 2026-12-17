@@ -102,6 +102,10 @@ import {
   isTagAggregateRow,
   type TagRow,
 } from '../lib'
+import {
+  formatChannelBalanceSummary,
+  getChannelBalanceUsedPercent,
+} from '../lib/channel-balance'
 import { createChannelFieldUpdateScheduler } from '../lib/channel-field-update'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import {
@@ -109,11 +113,8 @@ import {
   type Channel,
   type ChannelSortBy,
 } from '../types'
-import {
-  formatChannelBalanceSummary,
-  getChannelBalanceUsedPercent,
-} from '../lib/channel-balance'
 import { ChannelBalanceDetails } from './channel-balance-details'
+import { ChannelCostMonitorIcon } from './channel-cost-monitor-icon'
 import { ChannelRowActionsLayoutContext } from './channel-row-actions-context'
 import { TaskPluginChannelBadge } from './channel-type-badge'
 import { useChannels } from './channels-provider'
@@ -827,10 +828,13 @@ export function BalanceCell({ channel }: { channel: Channel }) {
             />
             <TooltipContent>
               <p>{remainingTooltipLabel}</p>
-              {sensitiveVisible && balanceQueryHint && <ChannelBalanceDetails result={detail} updatedTime={channel.balance_updated_time} />}
-              {balanceQueryHint && (
-                <p>{t('Click to update balance')}</p>
+              {sensitiveVisible && balanceQueryHint && (
+                <ChannelBalanceDetails
+                  result={detail}
+                  updatedTime={channel.balance_updated_time}
+                />
               )}
+              {balanceQueryHint && <p>{t('Click to update balance')}</p>}
             </TooltipContent>
           </Tooltip>
         </div>
@@ -1123,6 +1127,7 @@ export function useChannelsColumns(
                     className='font-medium'
                     maxWidth='max-w-full'
                   />
+                  <ChannelCostMonitorIcon monitor={channel.cost_monitor} />
                   {isPassThrough && (
                     <TooltipProvider delay={100}>
                       <Tooltip>

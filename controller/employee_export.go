@@ -51,12 +51,21 @@ func AdminEmployeeExportTemplates(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 	id, _ := strconv.Atoi(c.Param("id"))
+	requestedSource, err := model.NormalizeEmployeeExportDataSource(c.Query("data_source"))
+	if err != nil {
+		employeeExportError(c, err)
+		return
+	}
 	if c.Request.Method == http.MethodGet {
 		query := model.DB.WithContext(ctx).Model(&model.EmployeeExportTemplate{})
 		if id > 0 {
 			var tpl model.EmployeeExportTemplate
 			if err := query.First(&tpl, id).Error; err != nil {
 				employeeExportError(c, err)
+				return
+			}
+			if tpl.DataSource != requestedSource {
+				employeeExportError(c, model.ErrEmployeeExportAccess)
 				return
 			}
 			common.ApiSuccess(c, gin.H{"template": tpl})
@@ -83,7 +92,13 @@ func AdminEmployeeExportTemplates(c *gin.Context) {
 			items = items[:limit]
 			next = items[len(items)-1].Id
 		}
-		common.ApiSuccess(c, gin.H{"items": items, "next_cursor": next, "builtin": model.EmployeeBuiltinExportTemplates()})
+		filtered := make([]model.EmployeeExportTemplate, 0, len(items))
+		for _, tpl := range items {
+			if tpl.DataSource == requestedSource {
+				filtered = append(filtered, tpl)
+			}
+		}
+		common.ApiSuccess(c, gin.H{"items": filtered, "next_cursor": next, "builtin": model.EmployeeBuiltinExportTemplatesForSource(requestedSource)})
 		return
 	}
 	if c.Request.Method == http.MethodDelete {
@@ -91,11 +106,20 @@ func AdminEmployeeExportTemplates(c *gin.Context) {
 			employeeExportError(c, model.ErrEmployeeExportInvalid)
 			return
 		}
+		var existing model.EmployeeExportTemplate
+		if err := model.DB.WithContext(ctx).First(&existing, id).Error; err != nil {
+			employeeExportError(c, err)
+			return
+		}
+		if existing.DataSource != requestedSource {
+			employeeExportError(c, model.ErrEmployeeExportAccess)
+			return
+		}
 		if err := model.DB.WithContext(ctx).Delete(&model.EmployeeExportTemplate{}, id).Error; err != nil {
 			employeeExportError(c, err)
 			return
 		}
-		recordLogExportAudit(c, "employee_export.template_delete", i18n.T(c, "employee_export.template_deleted"), map[string]interface{}{"template_id": id})
+		recordLogExportAudit(c, "employee_export.template_delete", i18n.T(c, "employee_export.template_deleted"), map[string]any{"template_id": id, "data_source": requestedSource})
 		common.ApiSuccess(c, nil)
 		return
 	}
@@ -110,18 +134,28 @@ func AdminEmployeeExportTemplates(c *gin.Context) {
 	}
 	tpl.Id = id
 	tpl.CreatedAt, tpl.UpdatedAt, tpl.CreatedBy = 0, 0, 0
+	tpl.DataSource, err = model.NormalizeEmployeeExportDataSource(tpl.DataSource)
+	if err != nil {
+		employeeExportError(c, err)
+		return
+	}
 	if err := model.SaveEmployeeExportTemplate(ctx, &tpl, c.GetInt("id")); err != nil {
 		employeeExportError(c, err)
 		return
 	}
-	recordLogExportAudit(c, "employee_export.template_save", i18n.T(c, "employee_export.template_saved"), map[string]interface{}{"template_id": tpl.Id, "version": tpl.Version})
+	recordLogExportAudit(c, "employee_export.template_save", i18n.T(c, "employee_export.template_saved"), map[string]any{"template_id": tpl.Id, "version": tpl.Version, "data_source": tpl.DataSource})
 	common.ApiSuccess(c, tpl)
 }
 
 func EmployeeExportCapabilities(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 	defer cancel()
-	err := model.AuthorizeEmployeeExport(ctx, c.GetInt("id"))
+	source, err := model.NormalizeEmployeeExportDataSource(c.Query("data_source"))
+	if err != nil {
+		employeeExportError(c, err)
+		return
+	}
+	err = model.AuthorizeEmployeeExport(ctx, c.GetInt("id"))
 	if errors.Is(err, model.ErrEmployeeExportAccess) {
 		common.ApiSuccess(c, gin.H{"enabled": false, "templates": []model.EmployeeExportTemplate{}})
 		return
@@ -130,35 +164,57 @@ func EmployeeExportCapabilities(c *gin.Context) {
 		employeeExportError(c, err)
 		return
 	}
-	templates, err := model.ListEmployeeExportTemplates(ctx)
+	templates, err := model.ListEmployeeExportTemplatesForSource(ctx, source)
 	if err != nil {
 		employeeExportError(c, err)
 		return
 	}
 	// Labels for every column a template can reference, used by the read-only preview.
-	columns := employeeExportColumnDTOs()
+	columns := employeeExportColumnDTOsForSource(source)
 	setting := operation_setting.GetLogExportSetting()
-	common.ApiSuccess(c, gin.H{"enabled": setting.Enabled, "templates": templates, "columns": columns, "max_range_sec": setting.GetAdminMaxRangeSec(), "max_customers": setting.GetEmployeeMaxCustomersPerJob(), "anomaly_kinds": model.LogExportAnomalyKinds(), "quota_per_unit": common.QuotaPerUnit, "max_filter_values": setting.GetMaxFilterValues()})
+	response := gin.H{"enabled": setting.Enabled, "templates": templates, "columns": columns, "max_range_sec": setting.GetAdminMaxRangeSec(), "max_customers": setting.GetEmployeeMaxCustomersPerJob()}
+	if source == model.LogExportDataUsage {
+		response["anomaly_kinds"] = model.LogExportAnomalyKinds()
+		response["quota_per_unit"] = common.QuotaPerUnit
+		response["max_filter_values"] = setting.GetMaxFilterValues()
+	}
+	common.ApiSuccess(c, response)
 }
 
-func employeeExportColumnDTOs() []logExportColumnDTO {
+func employeeExportColumnDTOsForSource(source string) []logExportColumnDTO {
+	catalog := model.EmployeeExportColumns()
+	if source == model.LogExportDataQuota {
+		catalog = model.EmployeeQuotaExportColumns()
+	}
 	columns := []logExportColumnDTO{}
-	for _, column := range model.EmployeeExportColumns() {
+	for _, column := range catalog {
 		columns = append(columns, logExportColumnDTO{Key: column.Key, Label: column.Label, Group: column.Group, Audience: column.Audience.String()})
 	}
 	return columns
 }
 
 func GetEmployeeExportColumns(c *gin.Context) {
-	columns := employeeExportColumnDTOs()
+	source, err := model.NormalizeEmployeeExportDataSource(c.Query("data_source"))
+	if err != nil {
+		employeeExportError(c, err)
+		return
+	}
+	columns := employeeExportColumnDTOsForSource(source)
 	defaults := []string{"username"}
-	if preset, ok := model.LookupBuiltinLogExportTemplate(model.LogExportTemplateCustomerInvoice); ok {
+	if source == model.LogExportDataQuota {
+		defaults = model.DefaultEmployeeQuotaExportColumns()
+	} else if preset, ok := model.LookupBuiltinLogExportTemplate(model.LogExportTemplateCustomerInvoice); ok {
 		defaults = append(defaults, preset.Columns...)
 	}
-	common.ApiSuccess(c, gin.H{"columns": columns, "default_columns": defaults, "max_columns": model.LogExportMaxColumns})
+	response := gin.H{"columns": columns, "default_columns": defaults, "max_columns": model.LogExportMaxColumns}
+	if source == model.LogExportDataQuota {
+		response["summary_dimensions"] = model.QuotaSummaryDimensions()
+	}
+	common.ApiSuccess(c, response)
 }
 
 type employeeExportRequest struct {
+	DataSource     string                     `json:"data_source"`
 	LogType        int                        `json:"type"`
 	TemplateID     string                     `json:"template_id"`
 	Timezone       string                     `json:"timezone"`
@@ -197,13 +253,48 @@ func buildEmployeeExportFilter(values map[string]json.RawMessage, allowed []stri
 	return buildLogExportFilter(req)
 }
 
+func buildEmployeeQuotaExportFilter(values map[string]json.RawMessage, allowed []string) (*model.QuotaExportFilter, error) {
+	filter := &model.QuotaExportFilter{}
+	for key, value := range values {
+		if !slices.Contains(allowed, key) || string(value) == "null" {
+			return nil, model.ErrEmployeeExportInvalid
+		}
+		switch key {
+		case "model_name", "use_group":
+			var text string
+			if err := common.Unmarshal(value, &text); err != nil {
+				return nil, model.ErrEmployeeExportInvalid
+			}
+			text = strings.TrimSpace(text)
+			if len([]rune(text)) > 64 {
+				return nil, model.ErrEmployeeExportInvalid
+			}
+			if key == "model_name" {
+				filter.ModelName = text
+			} else {
+				filter.UseGroup = text
+			}
+		case "channel_id":
+			id, err := quotaExportInt(value, false)
+			if err != nil {
+				return nil, model.ErrEmployeeExportInvalid
+			}
+			channelID := int(id)
+			filter.ChannelID = &channelID
+		default:
+			return nil, model.ErrEmployeeExportInvalid
+		}
+	}
+	return filter, nil
+}
+
 func prepareEmployeeExport(c *gin.Context) (*model.LogExportJob, error) {
-	var raw map[string]interface{}
+	var raw map[string]any
 	if err := common.UnmarshalBodyReusable(c, &raw); err != nil {
 		return nil, err
 	}
 	for key := range raw {
-		if !slices.Contains([]string{"template_id", "timezone", "customer_ids", "all_customers", "start_timestamp", "end_timestamp", "type", "filters"}, key) {
+		if !slices.Contains([]string{"data_source", "template_id", "timezone", "customer_ids", "all_customers", "start_timestamp", "end_timestamp", "type", "filters"}, key) {
 			return nil, model.ErrEmployeeExportInvalid
 		}
 	}
@@ -211,7 +302,15 @@ func prepareEmployeeExport(c *gin.Context) (*model.LogExportJob, error) {
 	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
 		return nil, err
 	}
-	if req.LogType < model.LogTypeUnknown || req.LogType > model.LogTypeLogin {
+	source, err := model.NormalizeEmployeeExportDataSource(req.DataSource)
+	if err != nil {
+		return nil, err
+	}
+	if source == model.LogExportDataQuota {
+		if _, ok := raw["type"]; ok {
+			return nil, model.ErrEmployeeExportInvalid
+		}
+	} else if req.LogType < model.LogTypeUnknown || req.LogType > model.LogTypeLogin {
 		return nil, model.ErrEmployeeExportInvalid
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
@@ -223,7 +322,7 @@ func prepareEmployeeExport(c *gin.Context) (*model.LogExportJob, error) {
 	if !setting.Enabled || req.StartTimestamp <= 0 || req.EndTimestamp < req.StartTimestamp || req.EndTimestamp-req.StartTimestamp > setting.GetAdminMaxRangeSec() {
 		return nil, model.ErrEmployeeExportInvalid
 	}
-	tpl, err := model.LookupEmployeeExportTemplate(ctx, req.TemplateID)
+	tpl, err := model.LookupEmployeeExportTemplateForSource(ctx, req.TemplateID, source)
 	if err != nil {
 		return nil, err
 	}
@@ -252,16 +351,23 @@ func prepareEmployeeExport(c *gin.Context) (*model.LogExportJob, error) {
 			customerName = customer.Username
 		}
 	}
-	filter, err := buildEmployeeExportFilter(req.Filters, tpl.AllowedFilters)
+	filter := model.LogExportFilter{StartTimestamp: req.StartTimestamp, EndTimestamp: req.EndTimestamp}
+	var quotaFilter *model.QuotaExportFilter
+	if source == model.LogExportDataQuota {
+		quotaFilter, err = buildEmployeeQuotaExportFilter(req.Filters, tpl.AllowedFilters)
+	} else {
+		filter, err = buildEmployeeExportFilter(req.Filters, tpl.AllowedFilters)
+		filter.LogType = req.LogType
+		filter.StartTimestamp, filter.EndTimestamp = req.StartTimestamp, req.EndTimestamp
+	}
 	if err != nil {
 		return nil, err
 	}
-	filter.LogType = req.LogType
-	filter.StartTimestamp, filter.EndTimestamp = req.StartTimestamp, req.EndTimestamp
 	job := &model.LogExportJob{
+		DataSource: source, CreatorRole: common.RoleCommonUser,
 		UserID: c.GetInt("id"), Username: c.GetString("username"), Lang: i18n.GetLangFromContext(c),
 		Format: tpl.Format, Columns: tpl.Columns, Options: options, Mode: tpl.Mode, SummaryDims: tpl.SummaryDims,
-		Filters: filter,
+		Filters: filter, QuotaFilters: quotaFilter,
 		EmployeeScope: &model.EmployeeExportScope{TemplateKey: tpl.Key, TemplateName: tpl.Name, TemplateVersion: tpl.Version, CustomerIDs: ids,
 			AllCustomers: req.AllCustomers, CustomerName: customerName},
 	}
@@ -318,6 +424,10 @@ func EmployeeExportEstimate(c *gin.Context) {
 	job, err := prepareEmployeeExport(c)
 	if err != nil {
 		employeeExportError(c, err)
+		return
+	}
+	if job.EffectiveDataSource() != model.LogExportDataUsage {
+		employeeExportError(c, model.ErrEmployeeExportInvalid)
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), logExportEstimateTimeout)

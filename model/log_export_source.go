@@ -38,13 +38,14 @@ type LogExportRow struct {
 
 // Cursor and scanned count describe candidates, independently of rendered rows.
 type LogExportBatch struct {
-	Rows     []LogExportRow
-	Logs     []*Log
-	rawLogs  []*logExportRawLog
-	Scanned  int
-	Cursor   any
-	Position int64
-	Done     bool
+	Rows      []LogExportRow
+	Logs      []*Log
+	QuotaRows []QuotaData
+	rawLogs   []*logExportRawLog
+	Scanned   int
+	Cursor    any
+	Position  int64
+	Done      bool
 }
 
 type LogExportDataReader interface {

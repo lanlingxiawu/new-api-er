@@ -151,9 +151,8 @@ func TestBranchAuditMaskErrorLogContentForUser_Contract(t *testing.T) {
 
 // Employee view: the channel name and the root-only and audit scopes go. The
 // documented contract (docs/design/relay-error-message-masking.md §4.1) keeps
-// the channel id, the admin scope (the employee page shows its retry chain;
-// stream_error* only repeats the unmasked error text employees read by design)
-// and the unmasked error text.
+// the channel id and admin scope. With no matching rule, the upstream fallback
+// alone does not rewrite the employee's error text.
 func TestBranchAuditFormatEmployeeLogs_Contract(t *testing.T) {
 	withLiveRelayErrorDisplay(t, operation_setting.RelayErrorDisplaySetting{Enabled: true, HideUpstreamErrors: true, DefaultMessage: "Unavailable"})
 	untouched := `{"model_ratio":1,"admin_info":{"use_channel":["7"],"stream_error":"raw upstream"}}`
@@ -176,7 +175,7 @@ func TestBranchAuditFormatEmployeeLogs_Contract(t *testing.T) {
 	assert.NotContains(t, other, "audit_info")
 	assert.Contains(t, other, "admin_info")
 	assert.Contains(t, logs[0].Other, `"amount":9007199254740993`, "other values keep their raw JSON")
-	assert.Equal(t, "upstream text", logs[0].Content, "employee view is not masked")
+	assert.Equal(t, "upstream text", logs[0].Content, "the upstream fallback alone does not mask the employee view")
 	assert.Equal(t, 7, logs[0].ChannelId)
 	assert.Equal(t, untouched, logs[1].Other, "nothing to remove: not re-encoded")
 	assert.Equal(t, "{}", logs[2].Other, "unparsable other that names a removed key is not passed through")

@@ -2,6 +2,8 @@ package model
 
 import (
 	"context"
+	"errors"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +45,7 @@ type ChannelCostConfig struct {
 	ChannelId int     `json:"channel_id" gorm:"uniqueIndex;not null"`
 	CostRatio float64 `json:"cost_ratio" gorm:"not null;default:1"`
 	Remark    string  `json:"remark,omitempty" gorm:"type:varchar(255);default:''"`
+	Revision  int64   `json:"revision" gorm:"bigint;not null;default:0"`
 	CreatedAt int64   `json:"created_at" gorm:"autoCreateTime"`
 	UpdatedAt int64   `json:"updated_at" gorm:"autoUpdateTime"`
 }
@@ -141,7 +144,7 @@ func channelCostTTL() time.Duration {
 	return operation_setting.GetLedgerPipelineSetting().GetJitteredCacheTTL(operation_setting.CacheIdxChannelCostRatio)
 }
 
-// ResetChannelCostCache 清空渠道成本系数 L1 内存缓存（测试专用）。
+// ResetChannelCostCache 清空渠道成本系数 L1 内存缓存。
 func ResetChannelCostCache() {
 	channelCostMem.Range(func(k, _ any) bool {
 		channelCostMem.Delete(k)
@@ -156,6 +159,21 @@ func invalidateChannelCostCache(channelId int) {
 		_ = common.RedisDelKey(channelCostRedisKey(channelId))
 	}
 	channelCostMem.Delete(channelId)
+}
+
+func commitChannelCostCacheInvalidation(channelId int) {
+	invalidateChannelCostCache(channelId)
+	BumpSyncTopic(SyncTopicChannelCosts)
+	if common.RedisEnabled {
+		time.AfterFunc(time.Second, func() {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					common.SysError("panic during delayed channel cost cache invalidation")
+				}
+			}()
+			_ = common.RedisDelKey(channelCostRedisKey(channelId))
+		})
+	}
 }
 
 // loadChannelCostRatioFromDB 从数据库读取成本系数，未配置返回默认值 1.0。
@@ -494,64 +512,142 @@ func DisableEmployee(id int) error {
 // ChannelCostConfig CRUD
 // ============================================================================
 
-// UpsertChannelCostConfig 创建或更新渠道成本配置。
+const MaxChannelCostRatio = 100
+
+var ErrChannelCostRevisionConflict = errors.New("channel cost revision conflict")
+var ErrChannelCostRatioInvalid = errors.New("channel cost ratio must be between 0 and 100")
+
+func validateChannelCostRatio(costRatio float64) error {
+	if math.IsNaN(costRatio) || math.IsInf(costRatio, 0) || costRatio < 0 || costRatio > MaxChannelCostRatio {
+		return ErrChannelCostRatioInvalid
+	}
+	return nil
+}
+
+func GetChannelCostConfig(channelId int) (ChannelCostConfig, error) {
+	config := ChannelCostConfig{ChannelId: channelId, CostRatio: channelCostDefaultRatio}
+	err := DB.Where("channel_id = ?", channelId).Take(&config).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return config, nil
+	}
+	return config, err
+}
+
+// UpsertChannelCostConfig 创建或更新渠道成本配置，并将已配置的监控置为人工固化。
 func UpsertChannelCostConfig(channelId int, costRatio float64, remark string, audit ...*AuditChanges) error {
-	if err := upsertChannelCostConfig(DB, channelId, costRatio, remark, audit...); err != nil {
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		return upsertChannelCostConfig(tx, channelId, costRatio, remark, audit...)
+	})
+	if err != nil {
 		return err
 	}
-	invalidateChannelCostCache(channelId)
+	commitChannelCostCacheInvalidation(channelId)
+	return nil
+}
+
+func UpdateChannelCostConfig(channelId int, costRatio float64, expectedRevision int64, preserveRemark bool, audit ...*AuditChanges) error {
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		return writeChannelCostConfig(tx, channelId, costRatio, "", &expectedRevision, preserveRemark, true, audit...)
+	})
+	if err != nil {
+		return err
+	}
+	commitChannelCostCacheInvalidation(channelId)
 	return nil
 }
 
 func upsertChannelCostConfig(tx *gorm.DB, channelId int, costRatio float64, remark string, audit ...*AuditChanges) error {
+	return writeChannelCostConfig(tx, channelId, costRatio, remark, nil, false, true, audit...)
+}
+
+func writeChannelCostConfig(tx *gorm.DB, channelId int, costRatio float64, remark string, expectedRevision *int64, preserveRemark, lockMonitor bool, audit ...*AuditChanges) error {
+	if err := validateChannelCostRatio(costRatio); err != nil {
+		return err
+	}
 	var cfg ChannelCostConfig
 	err := tx.Where("channel_id = ?", channelId).First(&cfg).Error
-	if err == gorm.ErrRecordNotFound {
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if expectedRevision != nil && *expectedRevision != 0 {
+			return ErrChannelCostRevisionConflict
+		}
 		now := time.Now().Unix()
 		err = tx.Model(&ChannelCostConfig{}).Create(map[string]any{
 			"channel_id": channelId,
 			"cost_ratio": costRatio,
 			"remark":     remark,
+			"revision":   0,
 			"created_at": now,
 			"updated_at": now,
 		}).Error
-		if err == nil && optionalAudit(audit) != nil {
+		if err != nil {
+			return err
+		}
+		if lockMonitor {
+			if err := lockChannelCostMonitorTx(tx, channelId); err != nil {
+				return err
+			}
+		}
+		if optionalAudit(audit) != nil {
 			audit[0].Add(AuditTarget("channel", channelId, ""), AuditFields{}, AuditFields{"cost_ratio": costRatio, "remark": remark})
 		}
-		return err
+		return nil
 	}
 	if err != nil {
 		return err
 	}
+	if expectedRevision != nil && *expectedRevision != cfg.Revision {
+		return ErrChannelCostRevisionConflict
+	}
+	if preserveRemark {
+		remark = cfg.Remark
+	}
 	before := AuditFields{"cost_ratio": cfg.CostRatio, "remark": cfg.Remark}
-	err = tx.Model(&cfg).Updates(map[string]any{
-		"cost_ratio": costRatio,
-		"remark":     remark,
-	}).Error
-	if err == nil && optionalAudit(audit) != nil {
+	result := tx.Model(&ChannelCostConfig{}).
+		Where("id = ? AND revision = ?", cfg.Id, cfg.Revision).
+		Updates(map[string]any{
+			"cost_ratio": costRatio,
+			"remark":     remark,
+			"revision":   gorm.Expr("revision + 1"),
+			"updated_at": time.Now().Unix(),
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return ErrChannelCostRevisionConflict
+	}
+	if lockMonitor {
+		if err := lockChannelCostMonitorTx(tx, channelId); err != nil {
+			return err
+		}
+	}
+	if optionalAudit(audit) != nil {
 		audit[0].Add(AuditTarget("channel", channelId, ""), before, AuditFields{"cost_ratio": costRatio, "remark": remark})
 	}
-	return err
+	return nil
 }
 
 // DeleteChannelCostConfig 删除渠道成本配置（恢复默认 1.0）。
 func DeleteChannelCostConfig(channelId int, audit ...*AuditChanges) error {
 	var before AuditFields
-	if optionalAudit(audit) != nil {
+	err := DB.Transaction(func(tx *gorm.DB) error {
 		var cfg ChannelCostConfig
-		if err := DB.Where("channel_id = ?", channelId).Take(&cfg).Error; err == nil {
+		err := tx.Where("channel_id = ?", channelId).Take(&cfg).Error
+		if err == nil {
 			before = AuditFields{"cost_ratio": cfg.CostRatio, "remark": cfg.Remark}
-		} else if err != gorm.ErrRecordNotFound {
-			audit[0].Outcome = "unavailable"
-			common.SysError("audit channel cost snapshot unavailable")
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
 		}
-	}
-	err := DB.Where("channel_id = ?", channelId).Delete(&ChannelCostConfig{}).Error
+		if err := tx.Where("channel_id = ?", channelId).Delete(&ChannelCostConfig{}).Error; err != nil {
+			return err
+		}
+		return lockChannelCostMonitorTx(tx, channelId)
+	})
 	if err != nil {
 		return err
 	}
-	invalidateChannelCostCache(channelId)
-	if before != nil {
+	commitChannelCostCacheInvalidation(channelId)
+	if before != nil && optionalAudit(audit) != nil {
 		audit[0].Add(AuditTarget("channel", channelId, ""), before, AuditFields{})
 	}
 	return nil

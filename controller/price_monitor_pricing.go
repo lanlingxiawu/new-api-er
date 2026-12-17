@@ -2,11 +2,7 @@ package controller
 
 import (
 	"errors"
-	"fmt"
-	"math"
-	"sort"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -102,107 +98,19 @@ func priceMonitorPricingCell(name string, pricing model.PricingValues) (PriceMon
 	return cell, ok
 }
 
-// priceMonitorStandardPrice only lifts known token dimensions. Missing source
-// dimensions remain unknown; no absent quote is interpreted as a free price.
-func priceMonitorStandardPrice(cell PriceMonitorPriceCell) (*billingexpr.StandardAnalysis, error) {
-	if cell.UnavailableReason != "" {
-		return nil, errors.New("quote unavailable")
-	}
-	if cell.actualBillingMode() == priceMonitorModeExpression {
-		return priceMonitorStandardCellAnalysis(cell)
-	}
-	if cell.actualBillingMode() != priceMonitorModeToken || cell.Input == nil || cell.Output == nil {
-		return nil, errors.New("incomplete token quote")
-	}
-	terms := []string{fmt.Sprintf("p * %.17g", *cell.Input), fmt.Sprintf("c * %.17g", *cell.Output)}
-	for _, lane := range cell.Lanes {
-		if lane.Price == nil {
-			continue
-		}
-		for variable, key := range priceMonitorExpressionLaneKeys {
-			if key == lane.Key {
-				terms = append(terms, fmt.Sprintf("%s * %.17g", variable, *lane.Price))
-				break
-			}
-		}
-	}
-	return billingexpr.AnalyzeStandard(strings.Join(terms, " + "))
-}
-
 func priceMonitorDraftViolations(name string, draft, source PriceMonitorPriceCell, sellFactor, costFactor float64, binding string) ([]priceMonitorFloorViolation, bool) {
-	if sellFactor <= 0 || costFactor < 0 || math.IsNaN(sellFactor) || math.IsInf(sellFactor, 0) || math.IsNaN(costFactor) || math.IsInf(costFactor, 0) {
-		return nil, false
+	eval := evaluatePriceMonitorQuotesLoss(
+		name,
+		priceMonitorNormalizeQuote(draft, true),
+		priceMonitorNormalizeQuote(source, false),
+		sellFactor,
+		costFactor,
+		binding,
+	)
+	if !eval.Comparable {
+		return eval.Violations, false
 	}
-	if source.UnavailableReason != "" {
-		return nil, false
-	}
-	if draft.actualBillingMode() == priceMonitorModeRequest && source.actualBillingMode() == priceMonitorModeRequest && draft.Price != nil && source.Price != nil {
-		floor := *source.Price * costFactor / sellFactor
-		if *draft.Price < floor && !nearlyEqual(*draft.Price, floor) {
-			return []priceMonitorFloorViolation{{Model: name, Field: "model_price", Value: *draft.Price, Floor: floor, Binding: binding, Submitted: true}}, true
-		}
-		return nil, true
-	}
-	left, err := priceMonitorStandardPrice(draft)
-	if err != nil {
-		return nil, false
-	}
-	right, err := priceMonitorStandardPrice(source)
-	if err != nil {
-		return nil, false
-	}
-	violations := []priceMonitorFloorViolation{}
-	complete := true
-	for _, a := range left.Segments {
-		for _, b := range right.Segments {
-			start := max(a.Min, b.Min)
-			if a.Max != nil && start > *a.Max || b.Max != nil && start > *b.Max {
-				continue
-			}
-			prices := left.EffectivePrices(a)
-			costs := right.EffectivePrices(b)
-			keys := make([]string, 0, len(costs))
-			for key := range costs {
-				keys = append(keys, key)
-			}
-			sort.Strings(keys)
-			for _, key := range keys {
-				if !priceMonitorQuotedVariable(source, key) || !priceMonitorQuotedVariable(draft, key) {
-					complete = false
-					continue
-				}
-				value, exists := prices[key]
-				if !exists {
-					return nil, false
-				}
-				floor := costs[key] * costFactor / sellFactor
-				if value < floor && !nearlyEqual(value, floor) {
-					violations = append(violations, priceMonitorFloorViolation{Model: name, Field: strconv.FormatInt(start, 10) + ":" + key, Value: value, Floor: floor, Binding: binding, Submitted: true})
-				}
-			}
-		}
-	}
-	return violations, complete
-}
-
-// A missing legacy lane is an absent quote, not an expression's implicit p/c
-// fallback. Only an actual expression permits that inference.
-func priceMonitorQuotedVariable(cell PriceMonitorPriceCell, variable string) bool {
-	if cell.actualBillingMode() == priceMonitorModeExpression {
-		return true
-	}
-	if variable == "p" {
-		return cell.Input != nil
-	}
-	if variable == "c" {
-		return cell.Output != nil
-	}
-	for _, lane := range cell.Lanes {
-		if lane.Key == priceMonitorExpressionLaneKeys[variable] && lane.Price != nil {
-			return true
-		}
-	}
-	return false
+	return eval.Violations, eval.Complete
 }
 
 func priceMonitorDraftContexts(snapshot PriceMonitorSnapshot) (map[string]priceMonitorLossContext, error) {
@@ -286,17 +194,23 @@ func priceMonitorReviewDrafts(snapshot PriceMonitorSnapshot, changes []model.Mod
 				preview.Coverage.Unknown++
 				continue
 			}
-			violations, comparable := priceMonitorDraftViolations(change.ModelName, draft, source, context.SellFactor, context.upstreamCostFactor(), header.Key)
-			preview.Violations = append(preview.Violations, violations...)
-			if !comparable {
+			draftQuote := priceMonitorNormalizeQuote(draft, true)
+			sourceQuote := priceMonitorNormalizeQuote(source, false)
+			eval := evaluatePriceMonitorQuotesLoss(change.ModelName, draftQuote, sourceQuote, context.SellFactor, context.upstreamCostFactor(), header.Key)
+			preview.Violations = append(preview.Violations, eval.Violations...)
+			if !eval.Comparable || !eval.Complete {
 				preview.Coverage.Unknown++
+				if eval.Comparable {
+					preview.Coverage.Compared++
+				}
 				continue
 			}
 			preview.Coverage.Compared++
 			// Source payloads do not identify their token normalization version.
-			// Static coefficients cover a known token interpretation, not every
-			// provider's cache/media semantics. Preserve that uncovered scope.
-			if draft.actualBillingMode() == priceMonitorModeExpression || source.actualBillingMode() == priceMonitorModeExpression {
+			// Static token coefficients cover a known token interpretation, not every
+			// provider's cache/media semantics. Static per-request fixed() has no
+			// token normalization ambiguity.
+			if draftQuote.IsTokenExpr || sourceQuote.IsTokenExpr {
 				preview.Coverage.Unknown++
 			}
 		}

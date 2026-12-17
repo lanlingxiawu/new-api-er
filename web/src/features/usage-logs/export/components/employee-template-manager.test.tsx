@@ -1,5 +1,11 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -18,6 +24,278 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it('saves a detail CSV quota template from the shared manager', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  request.mockImplementation(async ({ method, url }) => {
+    if (method === 'get' && url.includes('/templates?')) {
+      return {
+        data: {
+          success: true,
+          data: { builtin: [], items: [], next_cursor: 0 },
+        },
+      }
+    }
+    if (method === 'get' && url.includes('/columns')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            columns: [
+              {
+                key: 'username',
+                label: 'Username',
+                group: 'basic',
+                audience: 'customer',
+              },
+              {
+                key: 'channel_name',
+                label: 'Channel Name',
+                group: 'admin',
+                audience: 'internal',
+              },
+            ],
+            default_columns: ['username'],
+            max_columns: 150,
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: {} } }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <EmployeeTemplateManager initialSource='quota' />
+    </QueryClientProvider>
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Employee export templates' })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Add' }))
+  expect(screen.getByRole('combobox', { name: 'Output' })).toHaveValue(
+    'One row per log'
+  )
+  expect(screen.queryByText('Group by')).not.toBeInTheDocument()
+  await user.type(
+    screen.getByRole('textbox', { name: 'Template name' }),
+    'Hourly quota'
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => {
+    const saved = request.mock.calls.find(
+      ([config]) => config.method === 'post'
+    )?.[0]
+    expect(saved).toMatchObject({
+      url: '/api/admin/employee-export/templates',
+      data: {
+        name: 'Hourly quota',
+        data_source: 'quota',
+        format: 'csv_gz',
+        mode: 'detail',
+        summary_dims: [],
+        columns: ['username'],
+      },
+    })
+  })
+  expect(
+    request.mock.calls.some(([config]) =>
+      config.url.includes('/columns?data_source=quota')
+    )
+  ).toBe(true)
+  client.clear()
+})
+
+it('saves a quota detail and summary template with selected dimensions', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  request.mockImplementation(async ({ method, url }) => {
+    if (method === 'get' && url.includes('/templates?')) {
+      return {
+        data: {
+          success: true,
+          data: { builtin: [], items: [], next_cursor: 0 },
+        },
+      }
+    }
+    if (method === 'get' && url.includes('/columns')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            columns: [
+              {
+                key: 'username',
+                label: 'Username',
+                group: 'basic',
+                audience: 'customer',
+              },
+              {
+                key: 'hour',
+                label: 'Hour',
+                group: 'basic',
+                audience: 'internal',
+              },
+              {
+                key: 'model_name',
+                label: 'Model',
+                group: 'basic',
+                audience: 'internal',
+              },
+            ],
+            default_columns: ['username', 'hour', 'model_name'],
+            max_columns: 150,
+            summary_dimensions: [
+              'date',
+              'token_name',
+              'channel_name',
+              'model_name',
+            ],
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: {} } }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <EmployeeTemplateManager initialSource='quota' />
+    </QueryClientProvider>
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Employee export templates' })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Add' }))
+  await user.click(screen.getByRole('combobox', { name: 'Output' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Detail + summary' })
+  )
+  expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  const dimensions = within(
+    screen.getByText('Group by').closest('section') as HTMLElement
+  )
+  await user.click(dimensions.getByRole('checkbox', { name: 'Date' }))
+  await user.click(dimensions.getByRole('checkbox', { name: 'Model' }))
+  await user.type(
+    screen.getByRole('textbox', { name: 'Template name' }),
+    'Quota summary'
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => {
+    const saved = request.mock.calls.find(
+      ([config]) => config.method === 'post'
+    )?.[0]
+    expect(saved).toMatchObject({
+      data: {
+        name: 'Quota summary',
+        data_source: 'quota',
+        format: 'csv_gz',
+        mode: 'both',
+        summary_dims: ['date', 'model_name'],
+      },
+    })
+  })
+  client.clear()
+})
+
+it('limits quota summary dimensions to the fields granted by the template', async () => {
+  const client = createAppQueryClient()
+  const user = userEvent.setup()
+  request.mockImplementation(async ({ method, url }) => {
+    if (method === 'get' && url.includes('/templates?')) {
+      return {
+        data: {
+          success: true,
+          data: { builtin: [], items: [], next_cursor: 0 },
+        },
+      }
+    }
+    if (method === 'get' && url.includes('/columns')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            columns: [
+              {
+                key: 'username',
+                label: 'Username',
+                group: 'basic',
+                audience: 'customer',
+              },
+              {
+                key: 'channel_id',
+                label: 'Channel ID',
+                group: 'admin',
+                audience: 'internal',
+              },
+              {
+                key: 'channel_name',
+                label: 'Channel Name',
+                group: 'admin',
+                audience: 'internal',
+              },
+              {
+                key: 'quota',
+                label: 'Quota',
+                group: 'billing',
+                audience: 'internal',
+              },
+            ],
+            default_columns: ['username', 'channel_id', 'quota'],
+            max_columns: 150,
+            summary_dimensions: [
+              'date',
+              'token_name',
+              'channel_name',
+              'model_name',
+            ],
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: {} } }
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <EmployeeTemplateManager initialSource='quota' />
+    </QueryClientProvider>
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Employee export templates' })
+  )
+  await user.click(await screen.findByRole('button', { name: 'Add' }))
+  await user.click(screen.getByRole('combobox', { name: 'Output' }))
+  await user.click(
+    await screen.findByRole('option', { name: 'Aggregated summary' })
+  )
+  const dimensions = within(
+    screen.getByText('Group by').closest('section') as HTMLElement
+  )
+  expect(dimensions.getByRole('checkbox', { name: 'Channel' })).toBeEnabled()
+  expect(dimensions.getByRole('checkbox', { name: 'Date' })).toBeDisabled()
+  expect(dimensions.getByRole('checkbox', { name: 'Token' })).toBeDisabled()
+  expect(dimensions.getByRole('checkbox', { name: 'Model' })).toBeDisabled()
+  await user.click(dimensions.getByRole('checkbox', { name: 'Channel' }))
+  await user.type(
+    screen.getByRole('textbox', { name: 'Template name' }),
+    'Channel ID only'
+  )
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => {
+    const saved = request.mock.calls.find(
+      ([config]) => config.method === 'post'
+    )?.[0]
+    expect(saved).toMatchObject({
+      data: {
+        mode: 'summary',
+        summary_dims: ['channel_name'],
+        columns: ['username', 'channel_id', 'quota'],
+      },
+    })
+    expect(saved.data.columns).not.toContain('channel_name')
+  })
+  client.clear()
+})
+
 it.each(['save', 'delete'] as const)(
   'shows a rejected template %s and keeps the dialog available for retry',
   async (action) => {
@@ -33,6 +311,7 @@ it.each(['save', 'delete'] as const)(
       builtin: false,
       name: 'Customer daily summary',
       enabled: true,
+      data_source: 'usage',
       version: 1,
       columns: ['model_name', 'quota'],
       format: 'csv_gz',

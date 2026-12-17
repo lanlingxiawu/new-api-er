@@ -21,6 +21,10 @@ import { useTranslation } from 'react-i18next'
 
 import type { SidebarBadges } from '@/components/layout/types'
 import type { ApiResponse } from '@/features/profile/types'
+import {
+  selfSecurityGet,
+  type SelfSecurityUnreadCount,
+} from '@/features/usage-logs/audit/self/api'
 import { toIntlLocale } from '@/i18n/languages'
 import { hasPermission } from '@/lib/admin-permissions'
 import { api } from '@/lib/api'
@@ -31,6 +35,10 @@ import {
   getServerErrorStatus,
 } from '@/lib/server-error-message'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
+import {
+  useSelfSecurityReadStore,
+  type SelfSecurityReadCursor,
+} from '@/stores/self-security-read-store'
 
 export function auditPendingScope(user: AuthUser | null) {
   if (
@@ -41,7 +49,103 @@ export function auditPendingScope(user: AuthUser | null) {
   ) {
     return 'security'
   }
-  return user?.is_employee ? 'customers' : undefined
+  if (user?.is_employee) return 'customers'
+  return user?.role === ROLE.USER ? 'my-security' : undefined
+}
+
+export interface SelfSecurityUnreadState {
+  badge?: SidebarBadges['auditPending']
+  latest?: SelfSecurityReadCursor
+  ready: boolean
+}
+
+export function useSelfSecurityUnread(
+  enabled: boolean
+): SelfSecurityUnreadState {
+  const { t, i18n } = useTranslation()
+  const user = useAuthStore((state) => state.auth.user)
+  const sid = useAuthStore((state) => state.auth.session?.sid)
+  const storedCursor = useSelfSecurityReadStore((state) =>
+    user ? state.cursors[user.id] : undefined
+  )
+  const cursor =
+    storedCursor &&
+    Number.isInteger(storedCursor.updatedAt) &&
+    storedCursor.updatedAt > 0 &&
+    Number.isInteger(storedCursor.alertId) &&
+    storedCursor.alertId > 0
+      ? storedCursor
+      : undefined
+  const query = useQuery({
+    queryKey: [
+      'self-security',
+      user?.id,
+      'unread-count',
+      sid,
+      user?.role,
+      user?.is_employee,
+      cursor?.updatedAt,
+      cursor?.alertId,
+    ],
+    queryFn: ({ signal }) =>
+      selfSecurityGet<SelfSecurityUnreadCount>(
+        'unread-count',
+        signal,
+        cursor
+          ? {
+              read_updated_at: cursor.updatedAt,
+              read_alert_id: cursor.alertId,
+            }
+          : undefined,
+        true
+      ),
+    enabled: (query) =>
+      enabled && !!sid && getServerErrorStatus(query.state.error) !== 403,
+    staleTime: 60_000,
+    refetchInterval: 60_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    retry: false,
+    gcTime: 0,
+    meta: { errorToast: false, errorRedirect: false },
+  })
+  const data = query.data
+  const latest = data?.latest
+  const validLatest =
+    latest === undefined ||
+    (Number.isInteger(latest.updated_at) &&
+      latest.updated_at > 0 &&
+      Number.isInteger(latest.alert_id) &&
+      latest.alert_id > 0)
+  const valid =
+    data &&
+    Number.isInteger(data.count) &&
+    data.count >= 0 &&
+    data.count <= 100 &&
+    validLatest &&
+    (data.count === 0 || latest !== undefined)
+  if (!enabled || !sid || query.isError || !data || !valid) {
+    return { ready: false }
+  }
+  const result: SelfSecurityUnreadState = { ready: true }
+  if (latest) {
+    result.latest = { updatedAt: latest.updated_at, alertId: latest.alert_id }
+  }
+  if (!data.count) return result
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const total =
+    data.count >= 100
+      ? t('At least {{total}}', { total: formatNumber(100, locale) })
+      : formatNumber(data.count, locale)
+  result.badge = {
+    value: data.count >= 100 ? `${formatNumber(99, locale)}+` : total,
+    label: t('Unread security alerts: {{total}}', { total }),
+    search: { scope: 'my-security' },
+    onNavigate: () => {
+      void query.refetch({ cancelRefetch: false })
+    },
+  }
+  return result
 }
 
 export function useAuditPendingBadge(): SidebarBadges['auditPending'] {
@@ -49,6 +153,7 @@ export function useAuditPendingBadge(): SidebarBadges['auditPending'] {
   const user = useAuthStore((state) => state.auth.user)
   const sid = useAuthStore((state) => state.auth.session?.sid)
   const scope = auditPendingScope(user)
+  const selfUnread = useSelfSecurityUnread(scope === 'my-security')
   const query = useQuery({
     queryKey:
       scope === 'security'
@@ -92,7 +197,9 @@ export function useAuditPendingBadge(): SidebarBadges['auditPending'] {
       return count
     },
     enabled: (query) =>
-      !!scope && !!sid && getServerErrorStatus(query.state.error) !== 403,
+      (scope === 'security' || scope === 'customers') &&
+      !!sid &&
+      getServerErrorStatus(query.state.error) !== 403,
     staleTime: 60_000,
     refetchInterval: 60_000,
     refetchIntervalInBackground: false,
@@ -101,6 +208,7 @@ export function useAuditPendingBadge(): SidebarBadges['auditPending'] {
     gcTime: 0,
     meta: { errorToast: false, errorRedirect: false },
   })
+  if (scope === 'my-security') return selfUnread.badge
   if (!scope || !sid || query.isError || !query.data) return undefined
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const total =

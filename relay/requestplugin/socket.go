@@ -3,6 +3,7 @@ package requestplugin
 import (
 	"bytes"
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -175,6 +176,7 @@ type Realtime struct {
 	c        *gin.Context
 	ctx      context.Context
 	plan     *Plan
+	info     *relaycommon.RelayInfo
 	call     Call
 	tctx     jsplugin.TransformContext
 	request  string
@@ -231,7 +233,7 @@ func NewRealtime(c *gin.Context, info *relaycommon.RelayInfo, toClient, toTarget
 		return nil
 	}
 	call := attemptCall(c, info)
-	r := &Realtime{c: c, ctx: c.Request.Context(), plan: plan, request: c.GetString(common.RequestIdKey), toClient: toClient, toTarget: toTarget, responses: map[string]*realtimeResponse{}}
+	r := &Realtime{c: c, ctx: c.Request.Context(), plan: plan, info: info, request: c.GetString(common.RequestIdKey), toClient: toClient, toTarget: toTarget, responses: map[string]*realtimeResponse{}}
 	r.ingress = plan.scope(StageIngress, call.Group, call.Model, call.channelType(), call.Bound)
 	if plan.replies {
 		r.reply = plan.scope(StageReply, call.Group, call.Model, call.channelType(), call.Bound)
@@ -485,8 +487,8 @@ func (r *Realtime) ServerEvent(eventType string, message []byte, usage *dto.Real
 		r.event(response, eventType, message)
 		return
 	case eventType == "response.done":
-		if response := r.responseOf(message); response != nil {
-			r.done(response, message, usage, quota)
+		if r.responseOf(message) != nil {
+			r.ServerDone(message, func(bool) (*dto.RealtimeUsage, int) { return usage, quota })
 			return
 		}
 	case strings.HasPrefix(eventType, "response."):
@@ -585,9 +587,25 @@ func (r *Realtime) event(response *realtimeResponse, eventType string, message [
 	}
 }
 
-// done ends a response at its response.done: the check reads the rest of
-// its text, and the report gets the response.
-func (r *Realtime) done(response *realtimeResponse, message []byte, usage *dto.RealtimeUsage, quota int) {
+// ServerDone finishes a Realtime response.done in one fixed sequence:
+// release or stop the round's reply, invoke settle for strict usage selection
+// and cumulative reservation, then report the round's settled usage and quota.
+func (r *Realtime) ServerDone(message []byte, settle func(stopped bool) (*dto.RealtimeUsage, int)) {
+	if len(r.reply) == 0 && len(r.reports) == 0 || r.isClosed() {
+		r.toClient(message)
+		if settle != nil {
+			settle(false)
+		}
+		return
+	}
+	response := r.responseOf(message)
+	if response == nil {
+		r.toClient(message)
+		if settle != nil {
+			settle(false)
+		}
+		return
+	}
 	w := response.writer
 	switch {
 	case w != nil && w.stopped:
@@ -606,6 +624,12 @@ func (r *Realtime) done(response *realtimeResponse, message []byte, usage *dto.R
 	default:
 		response.out(r, message)
 	}
+	stopped := w != nil && w.stopped
+	var usage *dto.RealtimeUsage
+	var quota int
+	if settle != nil {
+		usage, quota = settle(stopped)
+	}
 	delete(r.responses, response.id)
 	if w != nil {
 		r.add(auditSteps(Outcome{Steps: w.check.steps()}), w.check.record())
@@ -618,6 +642,14 @@ func (r *Realtime) done(response *realtimeResponse, message []byte, usage *dto.R
 // events are dropped until its response.done.
 func (r *Realtime) stop(response *realtimeResponse, cancel bool) {
 	r.stopping++
+	// 在发送插件错误事件前标记本轮 reply_stopped；不在中途调用 FailRelay，以免阻断同一轮次后续 response.done 的用量观察。
+	if r.info != nil && r.info.StreamSession != nil {
+		stopErr := errors.New("stream stopped by reply plugin")
+		if stopped := response.stopped(); stopped != nil {
+			stopErr = errors.New(string(stopped.GetErrorCode()))
+		}
+		r.info.StreamSession.MarkReplyStopped(stopErr, false)
+	}
 	response.out(r, realtimeError(response.stopped(), ""))
 	if !cancel {
 		return

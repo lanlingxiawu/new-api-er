@@ -16,12 +16,13 @@ import (
 )
 
 type priceMonitorSettingsRequest struct {
-	Enabled          bool              `json:"enabled"`
-	IntervalMinutes  int               `json:"interval_minutes"`
-	TimeoutSeconds   int               `json:"timeout_seconds"`
-	IncludeModelsDev bool              `json:"include_models_dev"`
-	ModelWhitelist   string            `json:"model_whitelist"`
-	CustomEndpoints  map[string]string `json:"custom_endpoints"`
+	Enabled                   bool              `json:"enabled"`
+	ChannelCostMonitorEnabled *bool             `json:"channel_cost_monitor_enabled,omitempty"`
+	IntervalMinutes           int               `json:"interval_minutes"`
+	TimeoutSeconds            int               `json:"timeout_seconds"`
+	IncludeModelsDev          bool              `json:"include_models_dev"`
+	ModelWhitelist            string            `json:"model_whitelist"`
+	CustomEndpoints           map[string]string `json:"custom_endpoints"`
 	// 成本系数核对的三项用指针：旧客户端不带这些字段时不写入，保留库里的值。
 	UpstreamLogQueriesPerHost *int `json:"upstream_log_queries_per_host,omitempty"`
 	UpstreamRatioRefreshHours *int `json:"upstream_ratio_refresh_hours,omitempty"`
@@ -67,6 +68,9 @@ func validatePriceMonitorSettingsRequest(request priceMonitorSettingsRequest) (m
 		"include_models_dev": strconv.FormatBool(request.IncludeModelsDev),
 		"model_whitelist":    request.ModelWhitelist,
 		"custom_endpoints":   string(encodedEndpoints),
+	}
+	if request.ChannelCostMonitorEnabled != nil {
+		values["channel_cost_monitor_enabled"] = strconv.FormatBool(*request.ChannelCostMonitorEnabled)
 	}
 	for key, value := range optional {
 		values[key] = value
@@ -246,14 +250,12 @@ func PublicPriceMonitorQuery(c *gin.Context) {
 }
 
 // stripPriceMonitorPublicResult 去掉分享页不该看到的内部信息：
-//   - 保本下限（逐字段保本价与决定它的渠道）；
-//   - 亏损判定的四个系数：售价系数、实测成本系数、配置成本系数（即成本系数）、上游分组倍率。
+//   - 亏损判定的四个系数与逐项成本明细：售价系数、实测成本系数、配置成本系数（即成本系数）、上游分组倍率。
 //     成本系数与上游倍率说明了我们的采购成本与在上游拿到的折扣；实测系数乘了上游倍率，结合页面上
 //     的来源价与平台价即可反推。只留亏损类型徽标；
 //   - 渠道 ID。
 func stripPriceMonitorPublicResult(result *priceMonitorMatrixQueryResult) {
 	for i := range result.Items {
-		result.Items[i].RepairFloor = nil
 		for key, cell := range result.Items[i].Prices {
 			if cell.SellFactor == nil && cell.MeasuredFactor == nil && cell.ConfiguredFactor == nil && cell.UpstreamFactor == nil && cell.LossLines == nil {
 				continue

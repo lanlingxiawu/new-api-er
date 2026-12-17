@@ -336,11 +336,11 @@ export function HistoryLogCleanup({
             <p>
               {audit
                 ? t(
-                    'This will permanently remove all audit logs before {{date}}, including records outside the current filters. Usage logs and security alerts are retained.',
+                    'This will permanently remove non-financial audit logs before {{date}}, including records outside the current filters. Balance changes, top-ups, redemption codes, and subscription quota records are kept. Usage logs and security alerts are retained.',
                     { date: formattedDate }
                   )
                 : t(
-                    'This will permanently remove all log entries created before {{date}}.',
+                    'This will permanently remove log entries created before {{date}}, except top-up records. Consumption, error, and system logs are still removed.',
                     { date: formattedDate }
                   )}
             </p>

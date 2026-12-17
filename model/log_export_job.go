@@ -218,7 +218,7 @@ func saveLogExportJob(job *LogExportJob) error {
 }
 
 func (job *LogExportJob) outputFormat() string {
-	if job.EffectiveDataSource() == LogExportDataUsage && job.IsSummary() {
+	if (job.EffectiveDataSource() == LogExportDataUsage || job.EffectiveDataSource() == LogExportDataQuota) && job.IsSummary() {
 		return LogExportFormatXlsx
 	}
 	return LogExportFormatCSVGz
@@ -655,7 +655,7 @@ func runLogExport(job *LogExportJob) {
 // 原始错误只进系统日志，不下发给客户端。
 func logExportErrorCode(err error) string {
 	switch {
-	case errors.Is(err, ErrLogExportAccessChanged):
+	case errors.Is(err, ErrLogExportAccessChanged), errors.Is(err, ErrEmployeeExportAccess):
 		common.SysError("log export: access changed")
 		return "access_changed"
 	case errors.Is(err, ErrLogExportRiskChanged):

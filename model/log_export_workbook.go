@@ -36,6 +36,8 @@ type summaryWorkbook struct {
 	details      string
 	metrics      []string
 	quotaPerUnit float64
+	fontFamily   string
+	fontSize     float64
 }
 
 func writeSummaryWorkbook(ctx context.Context, path string, job *LogExportJob, acc *logSummaryAccumulator, translate func(string) string) (err error) {
@@ -143,9 +145,17 @@ func (w summaryArchiveWriter) Write(p []byte) (int, error) {
 
 func (b *summaryWorkbook) createStyles() error {
 	b.styles = make(map[string]int)
+	fontFamily := b.fontFamily
+	if fontFamily == "" {
+		fontFamily = "Microsoft YaHei"
+	}
+	fontSize := b.fontSize
+	if fontSize == 0 {
+		fontSize = 10
+	}
 	for _, name := range []string{"text", "header", "total", "int", "date", "usd", "total_int", "total_usd", "total_date"} {
 		style := excelize.Style{
-			Font:      &excelize.Font{Family: "Microsoft YaHei", Size: 10, Bold: name == "header" || strings.HasPrefix(name, "total")},
+			Font:      &excelize.Font{Family: fontFamily, Size: fontSize, Bold: name == "header" || strings.HasPrefix(name, "total")},
 			Alignment: &excelize.Alignment{Vertical: "center"},
 		}
 		format := ""

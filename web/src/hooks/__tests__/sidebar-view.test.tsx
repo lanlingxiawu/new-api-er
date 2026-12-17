@@ -111,8 +111,7 @@ test('root keeps its settings entry without an explicit permission matrix and se
     'chat',
     'general',
     'personal',
-    'admin-resources',
-    'admin-business',
+    'admin-operations',
     'admin-platform',
   ])
   expect(
@@ -124,21 +123,15 @@ test('root keeps its settings entry without an explicit permission matrix and se
       }))
   ).toEqual([
     {
-      id: 'admin-resources',
+      id: 'admin-operations',
       items: [
         'Channels',
         'Models',
-        'Authenticity Detection',
-        'Price monitor',
-        'Node Pool',
-      ],
-    },
-    {
-      id: 'admin-business',
-      items: [
         'Users',
         'Subscriptions',
         'Redemption Codes',
+        'Authenticity Detection',
+        'Price monitor',
         'Employee Management',
         'Business Overview',
       ],
@@ -148,6 +141,7 @@ test('root keeps its settings entry without an explicit permission matrix and se
       items: [
         'Plugins',
         'Request processing',
+        'Node Pool',
         'Request Logs',
         'System Info',
         'System Settings',
@@ -196,5 +190,27 @@ test('admins with partial menu grants do not see empty admin groups', () => {
     result.current.navGroups
       .filter((group) => group.adminOnly)
       .map((group) => group.id)
-  ).toEqual(['admin-resources'])
+  ).toEqual(['admin-operations'])
+})
+
+test('admins with only a platform menu grant see just that platform entry', () => {
+  const { result } = sidebarFor({
+    id: 4,
+    username: 'platform-admin',
+    role: ROLE.ADMIN,
+    permissions: {
+      admin_permissions: {
+        'admin_menu.request_logs': { view: true },
+      },
+    },
+  })
+  const adminGroups = result.current.navGroups.filter(
+    (group) => group.adminOnly
+  )
+  expect(
+    adminGroups.map((group) => ({
+      id: group.id,
+      items: group.items.map((item) => item.title),
+    }))
+  ).toEqual([{ id: 'admin-platform', items: ['Request Logs'] }])
 })

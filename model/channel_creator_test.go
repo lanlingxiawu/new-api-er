@@ -110,7 +110,7 @@ func TestChannelCreatorIsolationAndAtomicCreation(t *testing.T) {
 
 func TestCreatedChannelBatchRejectsMixedOwnersAndFreezesTagIDs(t *testing.T) {
 	db := newAdminTokenModelDB(t)
-	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}, &UserChannelExclusionCleanup{}, &PlatformChannelDailyStat{}, &ChannelLimitPeriodUsage{}, &ChannelDailyUsage{}))
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}, &ChannelCostMonitor{}, &UserChannelExclusionCleanup{}, &PlatformChannelDailyStat{}, &ChannelLimitPeriodUsage{}, &ChannelDailyUsage{}))
 	tag := "shared-tag"
 	own := []Channel{{Name: "own", Key: "secret", Models: "a", Group: "default", Tag: &tag}}
 	other := []Channel{{Name: "other", Key: "other-secret", Models: "b", Group: "default", Tag: &tag}}
@@ -179,7 +179,7 @@ func TestCreatedChannelBatchRejectsMixedOwnersAndFreezesTagIDs(t *testing.T) {
 
 func TestCreatedChannelAuditReportsOnlyCommittedConfiguration(t *testing.T) {
 	db := newAdminTokenModelDB(t)
-	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}))
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}, &ChannelCostMonitor{}))
 	channels := []Channel{{Name: "same", Key: "secret", Models: "fixture", Group: "default", Status: common.ChannelStatusEnabled}, {Name: "before", Key: "secret", Models: "fixture", Group: "default", Status: common.ChannelStatusEnabled}}
 	require.NoError(t, BatchInsertChannels(channels, 947331))
 	ids := []int{channels[0].Id, channels[1].Id}
@@ -187,6 +187,7 @@ func TestCreatedChannelAuditReportsOnlyCommittedConfiguration(t *testing.T) {
 		db.Where("channel_id IN ?", ids).Delete(&ChannelCreator{})
 		db.Where("channel_id IN ?", ids).Delete(&Ability{})
 		db.Where("channel_id IN ?", ids).Delete(&ChannelCostConfig{})
+		db.Where("channel_id IN ?", ids).Delete(&ChannelCostMonitor{})
 		db.Where("id IN ?", ids).Delete(&Channel{})
 	})
 	changes, err := UpdateCreatedChannelsWithChanges(context.Background(), 947331, ids, map[string]any{"name": "same"}, DailyLimitEdit{})

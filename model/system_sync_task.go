@@ -15,6 +15,7 @@ import (
 const (
 	SyncTopicOptions           = "options"
 	SyncTopicChannels          = "channels"
+	SyncTopicChannelCosts      = "channel_costs"
 	SyncTopicAuthz             = "authz"
 	SyncTopicPlugins           = "plugins"
 	SyncTopicOAuthProviders    = "oauth_providers"

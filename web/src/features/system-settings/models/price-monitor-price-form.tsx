@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-pricing-breakdown'
 import {
   combineBillingExpr,
   splitBillingExprAndRequestRules,
@@ -264,6 +265,12 @@ function PriceFormSession(
       ])
     )
   )
+  // Auto-converted legacy drafts serve as read-only preview baselines: simply
+  // opening the dialog never marks a model dirty until the user explicitly
+  // edits it, resets it, or runs a batch adjustment.
+  const [convertedBaselines, setConvertedBaselines] = useState<
+    Record<string, PricingValues>
+  >({})
   const [resetTarget, setResetTarget] = useState<string | null>(null)
   const [resetModels, setResetModels] = useState<Set<string>>(new Set())
   const [working, setWorking] = useState(false)
@@ -335,26 +342,35 @@ function PriceFormSession(
   )
   const changes = useMemo(
     () =>
-      // Unchanged drafts are never submitted: saving is a full-model replace,
-      // so only actual edits and resets go in. Batch adjustments still operate
-      // on every selected model (allChanges).
+      // Unchanged drafts (including untouched auto-converted legacy previews)
+      // are never submitted: saving is a full-model replace, so only explicit
+      // edits, resets, and batch adjustments go in.
       allChanges.filter((change) => {
         if (change.reset) return true
         const model = entries.find(
           (candidate) => candidate.model_name === change.model_name
         )
         if (!model) return false
+        const baseline =
+          convertedBaselines[change.model_name] ?? model.configured
         return (
           pricingDraftFingerprint([change]) !==
-          pricingDraftFingerprint([buildPricingChange(model, model.configured)])
+          pricingDraftFingerprint([buildPricingChange(model, baseline)])
         )
       }),
-    [allChanges, entries]
+    [allChanges, convertedBaselines, entries]
   )
   const fingerprint = pricingDraftFingerprint(changes)
+  const evaluatedPricing =
+    changes.find((change) => change.model_name === active)?.pricing ?? draft
+  // Fingerprint the price this scenario will actually evaluate. Silent
+  // conversion replaces the draft without entering changes, so tracking only
+  // explicit edits would keep showing the pre-conversion result.
   const scenarioFingerprint = JSON.stringify([
     active,
-    fingerprint,
+    pricingDraftFingerprint([
+      { model_name: active, expected_version: '', pricing: evaluatedPricing },
+    ]),
     scenarioForm,
     requestContext,
     examples,
@@ -468,14 +484,18 @@ function PriceFormSession(
         )
         return
       }
-      markDirty()
+      const convertedDraft: PricingValues = {
+        ...currentDraft,
+        'billing_setting.billing_mode': 'tiered_expr',
+        'billing_setting.billing_expr': converted,
+      }
+      setConvertedBaselines((current) => ({
+        ...current,
+        [model.model_name]: structuredClone(convertedDraft),
+      }))
       setDrafts((current) => ({
         ...current,
-        [model.model_name]: {
-          ...currentDraft,
-          'billing_setting.billing_mode': 'tiered_expr',
-          'billing_setting.billing_expr': converted,
-        },
+        [model.model_name]: convertedDraft,
       }))
       setBatchProblems((current) =>
         current.filter(
@@ -653,13 +673,20 @@ function PriceFormSession(
       ? t('Not separately priced')
       : `$${Number(value).toLocaleString(undefined, { maximumFractionDigits: 8 })}`
   const riskPriceLabel = (field: string) => {
-    if (field === 'model_price') return t('Fixed price')
-    const variable = field.split(':').at(-1) as TokenPriceVariable
-    const priceLabel = t(PRICE_LABELS[variable] ?? 'Price')
-    const start = field.split(':')[0]
-    return start && /^\d+$/.test(start) && Number(start) > 0
-      ? `${priceLabel} · ${t('Input length from {{count}} tokens', { count: Number(start).toLocaleString() })}`
-      : priceLabel
+    const [baseField = field, scenario] = field.split('@')
+    let label: string
+    if (baseField === 'model_price') {
+      label = t('Fixed price')
+    } else {
+      const variable = baseField.split(':').at(-1) as TokenPriceVariable
+      const priceLabel = t(PRICE_LABELS[variable] ?? 'Price')
+      const start = baseField.split(':')[0]
+      label =
+        start && /^\d+$/.test(start) && Number(start) > 0
+          ? `${priceLabel} · ${t('Input length from {{count}} tokens', { count: Number(start).toLocaleString() })}`
+          : priceLabel
+    }
+    return scenario ? `${label} (${scenario})` : label
   }
   const summaryText = (prices: SummaryPrices) => {
     if (prices.fixed !== undefined) {
@@ -681,6 +708,17 @@ function PriceFormSession(
   )
   const referenceSummary = summaryText(sourceSummaryPrices(sourcePrice))
   const editorSplit = splitBillingExprAndRequestRules(expression)
+  const platformCell = props.items.find(
+    (candidate) => candidate.model === active
+  )?.prices.platform
+  const effectiveExpr = String(
+    entry.effective['billing_setting.billing_expr'] ?? ''
+  ).trim()
+  const isDynamicModel = Boolean(
+    editorSplit.requestRuleExpr ||
+    platformCell?.dynamic ||
+    (effectiveExpr && expressionPriceFields(effectiveExpr) === null)
+  )
   const writeEditorExpression = (next: string) => {
     update(active, {
       ...draft,
@@ -778,9 +816,27 @@ function PriceFormSession(
           </AlertDescription>
         </Alert>
       )}
+      {isDynamicModel && effectiveExpr && (
+        <div className='bg-muted/30 space-y-2 rounded-md border p-3'>
+          <p className='text-sm font-medium'>
+            {t('Current active pricing rules')}
+          </p>
+          <DynamicPricingBreakdown
+            modelName={active}
+            billingExpr={effectiveExpr}
+            compact
+            currencyMode='usd'
+          />
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Static source quotes are for reference and scenario testing only; they do not represent all requests under dynamic rules. Unmodified request or time conditions are kept as-is when saving.'
+            )}
+          </p>
+        </div>
+      )}
       <details>
         <summary className='text-muted-foreground cursor-pointer text-sm'>
-          {t('Reference price')}
+          {isDynamicModel ? t('Static reference price') : t('Reference price')}
           {referenceSummary && `: ${referenceSummary}`}
         </summary>
         <FieldGroup className='mt-3 gap-3'>
@@ -838,7 +894,13 @@ function PriceFormSession(
             variant='outline'
             size='sm'
             disabled={working}
-            onClick={() => update(active, structuredClone(entry.configured))}
+            onClick={() => {
+              update(
+                active,
+                structuredClone(convertedBaselines[active] ?? entry.configured)
+              )
+              setEditorRevision((current) => current + 1)
+            }}
           >
             {t('Keep current pricing')}
           </Button>
@@ -1242,15 +1304,37 @@ function PriceFormSession(
                           side.source_key !== 'draft'
                       )
                       .map((side) => (
-                        <p key={side.source_key}>
-                          {source?.name ?? t('Reference price')}:{' '}
-                          {side.amount_usd === undefined
-                            ? t('Not evaluated')
-                            : formatAmount(side.amount_usd)}
-                          {side.reason
-                            ? ` · ${t('Check the source price and request context for this scenario')}`
-                            : ''}
-                        </p>
+                        <div key={side.source_key} className='space-y-0.5'>
+                          <p>
+                            {source?.name ?? t('Reference price')}:{' '}
+                            {side.amount_usd === undefined
+                              ? t('Not evaluated')
+                              : formatAmount(side.amount_usd)}
+                            {side.reason
+                              ? ` · ${t('Check the source price and request context for this scenario')}`
+                              : ''}
+                          </p>
+                          {side.effective_amount_usd !== undefined &&
+                            side.draft_effective_usd !== undefined && (
+                              <p
+                                className={
+                                  side.loss
+                                    ? 'text-destructive text-xs font-medium'
+                                    : 'text-muted-foreground text-xs'
+                                }
+                              >
+                                {t('Effective sell / cost')}:{' '}
+                                {formatAmount(side.draft_effective_usd)} /{' '}
+                                {formatAmount(side.effective_amount_usd)}
+                                {side.loss
+                                  ? ` · ${t('Loss in this scenario')}`
+                                  : ''}
+                                {side.upstream_factor_known === false
+                                  ? ` (${t('Upstream group ratio unknown; list price used')})`
+                                  : ''}
+                              </p>
+                            )}
+                        </div>
                       ))}
                   </div>
                 )

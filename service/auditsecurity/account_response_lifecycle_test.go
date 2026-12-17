@@ -161,7 +161,7 @@ func TestAccountResponseRechecksPauseAndStaffScope(t *testing.T) {
 			state, err := model.ClaimAuditSecurity(ctx, db, "scope-fixture")
 			require.NoError(t, err)
 			event := compromiseEvent("scope-replay", 401, time.Now().Unix(), "8.8.8.8", "auth.session_refresh_reuse")
-			require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{event}, state, cfg))
+			require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(event), event}, state, cfg))
 			if tc.setting != "" {
 				require.NoError(t, config.GlobalConfig.UpdateFromMap(operation_setting.AuditSecurityModule, map[string]string{tc.setting: tc.value}))
 			}
@@ -195,7 +195,7 @@ func TestAutomaticResponseAcceptsFreshEvidenceAfterUnexecutedSkip(t *testing.T) 
 			require.NoError(t, err)
 			oldEvent := compromiseEvent("old-response-event", 1901, now-121, "8.8.8.8", "auth.session_refresh_reuse")
 			oldEvent.ActorRole = 0
-			require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{oldEvent}, state, cfg))
+			require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(oldEvent), oldEvent}, state, cfg))
 			var first model.SecurityAction
 			require.NoError(t, db.Where("target_user_id = ?", 1901).Take(&first).Error)
 			require.Equal(t, "skipped", first.Outcome)
@@ -248,7 +248,7 @@ func TestAutomaticResponsePreservesPendingAndFinalReceipts(t *testing.T) {
 			state, err := model.ClaimAuditSecurity(ctx, db, "retained-receipt")
 			require.NoError(t, err)
 			event := compromiseEvent("retained-first", 1902, now-2, "8.8.8.8", "auth.session_refresh_reuse")
-			require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{event}, state, cfg))
+			require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(event), event}, state, cfg))
 			var original model.SecurityAction
 			require.NoError(t, db.Where("target_user_id = ?", 1902).Take(&original).Error)
 			require.NoError(t, db.Model(&original).Updates(map[string]any{"outcome": tc.outcome, "reason_code": tc.reason}).Error)
@@ -273,7 +273,7 @@ func TestAutomaticResponseDoesNotReviveSkippedReceiptWithOlderEvidence(t *testin
 	state, err := model.ClaimAuditSecurity(ctx, db, "older-evidence")
 	require.NoError(t, err)
 	event := compromiseEvent("newer-skipped", 1903, now-1, "8.8.8.8", "auth.session_refresh_reuse")
-	require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{event}, state, cfg))
+	require.NoError(t, Apply(ctx, db, state, []model.SecurityEvent{priorSessionReuseEvent(event), event}, state, cfg))
 	var original model.SecurityAction
 	require.NoError(t, db.Where("target_user_id = ?", 1903).Take(&original).Error)
 	require.NoError(t, db.Model(&original).Updates(map[string]any{"outcome": "skipped", "reason_code": "incomplete_evidence"}).Error)

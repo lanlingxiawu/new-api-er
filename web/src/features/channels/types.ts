@@ -43,6 +43,30 @@ export const channelAccountBalanceSchema = z.object({
 
 export type ChannelAccountBalance = z.infer<typeof channelAccountBalanceSchema>
 
+export const channelCostMonitorSchema = z.object({
+  id: z.number().default(0),
+  channel_id: z.number(),
+  enabled: z.boolean().default(false),
+  platform: z.enum(['newapi', 'sub2api']),
+  threshold_percent: z.number().default(10),
+  cost_locked: z.boolean().default(false),
+  initialize_cost: z.boolean().default(false),
+  baseline_ratio: z.number().default(0),
+  last_ratio: z.number().default(0),
+  last_checked_at: z.number().default(0),
+  last_success_at: z.number().default(0),
+  last_changed_at: z.number().default(0),
+  tripped_at: z.number().default(0),
+  state: z.string().default('pending'),
+  last_error: z.string().default(''),
+  fail_count: z.number().default(0),
+  observation: z.string().default(''),
+  revision: z.number().default(0),
+  updated_at: z.number().default(0),
+})
+
+export type ChannelCostMonitor = z.infer<typeof channelCostMonitorSchema>
+
 // 渠道用量视图，仅在渠道配置了每日上限时由列表接口回填。
 // 口径唯一：上游消耗（不含分组倍率的实际用量 × 成本系数）。
 // 设计见 docs/design/channel-limit-upstream-basis-and-timed-recovery.md。
@@ -142,6 +166,9 @@ export const channelSchema = z.object({
   header_override: z.string().nullish(),
   remark: z.string().default(''),
   cost_ratio: z.number().nullish(),
+  cost_revision: z.number().nullish(),
+  cost_monitor: channelCostMonitorSchema.nullish(),
+  cost_monitor_disabled_at: z.number().nullish(),
   max_input_tokens: z.number().default(0),
   channel_info: channelInfoSchema.default({
     is_multi_key: false,

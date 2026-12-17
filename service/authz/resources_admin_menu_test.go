@@ -14,11 +14,11 @@ func TestAdminMenuResources_RegisteredWithAdminBaseline(t *testing.T) {
 	assert.Equal(t, []string{
 		ResourceAdminMenuChannels,
 		ResourceAdminMenuModels,
-		ResourceAdminMenuVeridropDetection,
-		ResourceAdminMenuPriceMonitor,
 		ResourceAdminMenuUsers,
 		ResourceAdminMenuSubscriptions,
 		ResourceAdminMenuRedemptionCodes,
+		ResourceAdminMenuVeridropDetection,
+		ResourceAdminMenuPriceMonitor,
 		ResourceAdminMenuEmployees,
 		ResourceAdminMenuBusinessOverview,
 		ResourceAdminMenuRequestLogs,
@@ -67,14 +67,35 @@ func TestAdminMenuResources_RegisteredWithAdminBaseline(t *testing.T) {
 	assert.False(t, adminGrants[ResourceAdminMenuVeridropDetection][ActionEdit])
 	assert.True(t, rootGrants[ResourceAdminMenuVeridropDetection][ActionEdit])
 
-	for _, resource := range Catalog() {
-		if resource.Resource == ResourceAdminMenuVeridropDetection {
-			assert.Equal(t, "Authenticity Detection", resource.LabelKey)
-			assert.Equal(t, "admin-menu-resources", resource.Group)
-			assert.Equal(t, "Resources & Models", resource.GroupLabelKey)
-			assert.Equal(t, 103, resource.Sort)
-		}
+	expectedCatalog := map[string]struct {
+		group      string
+		groupLabel string
+		sort       int
+	}{
+		ResourceAdminMenuChannels:          {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 101},
+		ResourceAdminMenuModels:            {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 102},
+		ResourceAdminMenuUsers:             {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 103},
+		ResourceAdminMenuSubscriptions:     {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 104},
+		ResourceAdminMenuRedemptionCodes:   {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 105},
+		ResourceAdminMenuVeridropDetection: {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 106},
+		ResourceAdminMenuPriceMonitor:      {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 107},
+		ResourceAdminMenuEmployees:         {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 108},
+		ResourceAdminMenuBusinessOverview:  {group: "admin-menu-operations", groupLabel: "Operations & Business", sort: 109},
+		ResourceAdminMenuRequestLogs:       {group: "admin-menu-platform", groupLabel: "Platform & Settings", sort: 201},
+		ResourceAdminMenuSystemInfo:        {group: "admin-menu-platform", groupLabel: "Platform & Settings", sort: 202},
 	}
+	checked := 0
+	for _, resource := range Catalog() {
+		expected, ok := expectedCatalog[resource.Resource]
+		if !ok {
+			continue
+		}
+		assert.Equal(t, expected.group, resource.Group, resource.Resource)
+		assert.Equal(t, expected.groupLabel, resource.GroupLabelKey, resource.Resource)
+		assert.Equal(t, expected.sort, resource.Sort, resource.Resource)
+		checked++
+	}
+	assert.Equal(t, len(expectedCatalog), checked)
 }
 
 func TestNormalizeEditableAdminMenuActions(t *testing.T) {

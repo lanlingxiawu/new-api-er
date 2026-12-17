@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
@@ -28,6 +28,12 @@ import {
   LogsFilterField,
   LogsFilterToolbar,
 } from '@/features/usage-logs/components/logs-filter-toolbar'
+import {
+  auditPendingScope,
+  useSelfSecurityUnread,
+} from '@/hooks/use-audit-pending-badge'
+import { useAuthStore } from '@/stores/auth-store'
+import { useSelfSecurityReadStore } from '@/stores/self-security-read-store'
 
 import { defaultAuditTimeRange } from '../lib/time-range'
 import {
@@ -42,6 +48,12 @@ const EMPTY_ALERTS: SelfSecurityAlert[] = []
 
 export function SelfSecurity(props: { userID: number }) {
   const { t } = useTranslation()
+  const user = useAuthStore((state) => state.auth.user)
+  const unread = useSelfSecurityUnread(
+    auditPendingScope(user) === 'my-security'
+  )
+  const markRead = useSelfSecurityReadStore((state) => state.markRead)
+  const readInitializedFor = useRef(0)
   const [filters, setFilters] = useState(defaultAuditTimeRange)
   const [applied, setApplied] = useState(filters)
   const [customRange, setCustomRange] = useState(false)
@@ -60,6 +72,17 @@ export function SelfSecurity(props: { userID: number }) {
     retry: false,
     meta: { errorToast: false },
   })
+  useEffect(() => {
+    if (
+      readInitializedFor.current === props.userID ||
+      !unread.ready ||
+      !page.isSuccess
+    ) {
+      return
+    }
+    readInitializedFor.current = props.userID
+    if (unread.latest) markRead(props.userID, unread.latest)
+  }, [markRead, page.isSuccess, props.userID, unread.latest, unread.ready])
   const columns = useSelfSecurityColumns(setSelected)
   const { table } = useDataTable({
     columns,

@@ -33,9 +33,24 @@ const catalog: PermissionCatalog = {
     {
       resource: 'admin_menu.channels',
       label_key: 'Channels',
-      group: 'admin-menu-resources',
-      group_label_key: 'Resources & Models',
+      group: 'admin-menu-operations',
+      group_label_key: 'Operations & Business',
       sort: 101,
+      actions: [
+        {
+          action: 'view',
+          label_key: 'Visible and accessible',
+          description_key:
+            'Show this menu and allow access to its pages and APIs.',
+        },
+      ],
+    },
+    {
+      resource: 'admin_menu.users',
+      label_key: 'Users',
+      group: 'admin-menu-operations',
+      group_label_key: 'Operations & Business',
+      sort: 103,
       actions: [
         {
           action: 'view',
@@ -50,7 +65,7 @@ const catalog: PermissionCatalog = {
       label_key: 'Request Logs',
       group: 'admin-menu-platform',
       group_label_key: 'Platform & Settings',
-      sort: 301,
+      sort: 201,
       actions: [
         {
           action: 'view',
@@ -290,7 +305,7 @@ describe('AdminPermissionsEditor', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /Menu access/ }))
 
-    expect(screen.getByText('Resources & Models')).toBeVisible()
+    expect(screen.getByText('Operations & Business')).toBeVisible()
     expect(screen.getByText('Platform & Settings')).toBeVisible()
 
     // Show all on Platform & Settings enables Request Logs view without
@@ -301,6 +316,16 @@ describe('AdminPermissionsEditor', () => {
     expect(
       screen.getByRole('checkbox', {
         name: 'Request Logs - Visible and accessible',
+      })
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(
+      screen.getByRole('checkbox', { name: 'Request Logs - View details' })
+    ).toHaveAttribute('aria-checked', 'false')
+
+    await userEvent.click(showAllButtons[0])
+    expect(
+      screen.getByRole('checkbox', {
+        name: 'Users - Visible and accessible',
       })
     ).toHaveAttribute('aria-checked', 'true')
     expect(

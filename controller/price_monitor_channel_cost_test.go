@@ -364,6 +364,17 @@ func TestPriceMonitorRatioSourceFingerprint(t *testing.T) {
 	padded.Key = channel.Key
 	assert.Equal(t, base, priceMonitorRatioSourceFingerprint(padded), "surrounding whitespace in the URL is not a change")
 
+	accountEndpoint := costTestChannel(1, "https://up.example", true)
+	accountEndpoint.Key = channel.Key
+	setting := accountEndpoint.GetSetting()
+	setting.AccountBalanceURL = "https://account.changed.example/"
+	accountEndpoint.SetSetting(setting)
+	accountFingerprint := priceMonitorRatioSourceFingerprint(accountEndpoint)
+	assert.NotEqual(t, base, accountFingerprint, "the account balance endpoint decides which NewAPI upstream is queried")
+	setting.AccountBalanceURL = "https://account.changed.example"
+	accountEndpoint.SetSetting(setting)
+	assert.Equal(t, accountFingerprint, priceMonitorRatioSourceFingerprint(accountEndpoint), "equivalent endpoint spelling is not a source change")
+
 	assert.NotContains(t, base, "sk-")
 	assert.Len(t, base, 16)
 }
@@ -433,19 +444,27 @@ func TestResolveUpstreamRatiosOpenRouterUnsupported(t *testing.T) {
 // fullKeys mimics versions before 2026-03, whose list returned the whole key;
 // zeroTotal mimics an upstream whose count query failed (total 0 on full pages).
 type fakeNewAPI struct {
-	mu          sync.Mutex
-	tokens      map[string]string // raw key (no sk-) -> group
-	userGroup   string
-	groups      string // raw JSON of /api/user/self/groups data
-	status      int    // non-zero: every request answers with it
-	hang        bool   // never answer
-	fullKeys    bool
-	zeroTotal   bool
-	pageCap     int // non-zero: page_size is capped at this, like a fork with a lower limit
-	listCalls   int
-	searchCalls int
-	seenAuth    []string
-	seenUser    []string
+	mu              sync.Mutex
+	tokens          map[string]string // raw key (no sk-) -> group
+	userGroup       string
+	groups          string // raw JSON of /api/user/self/groups data
+	status          int    // non-zero: every request answers with it
+	hang            bool   // block until the test releases the request
+	requestStarted  chan struct{}
+	releaseRequests chan struct{}
+	fullKeys        bool
+	zeroTotal       bool
+	pageCap         int // non-zero: page_size is capped at this, like a fork with a lower limit
+	listCalls       int
+	searchCalls     int
+	seenAuth        []string
+	seenUser        []string
+}
+
+func (f *fakeNewAPI) requestCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.seenAuth)
 }
 
 func (f *fakeNewAPI) server(t *testing.T) *httptest.Server {
@@ -456,8 +475,15 @@ func (f *fakeNewAPI) server(t *testing.T) *httptest.Server {
 		f.seenUser = append(f.seenUser, r.Header.Get("New-Api-User"))
 		f.mu.Unlock()
 		if f.hang {
+			if f.requestStarted != nil {
+				select {
+				case f.requestStarted <- struct{}{}:
+				default:
+				}
+			}
 			select {
 			case <-release:
+			case <-f.releaseRequests:
 			case <-r.Context().Done():
 			}
 			return

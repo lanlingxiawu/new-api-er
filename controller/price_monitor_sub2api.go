@@ -83,6 +83,9 @@ func fetchSub2APIKeyBilling(ctx context.Context, client *http.Client, baseURL, k
 	if err != nil {
 		return billing, err
 	}
+	if priceMonitorUpstreamChallenge(res.Header, body) {
+		return billing, &priceMonitorUpstreamStatusError{status: res.StatusCode, challenge: true}
+	}
 	if res.StatusCode != http.StatusOK {
 		var shape struct {
 			Type  string `json:"type"`
@@ -101,6 +104,10 @@ func fetchSub2APIKeyBilling(ctx context.Context, client *http.Client, baseURL, k
 
 // sub2apiBillingErrorReason 把倍率接口的失败收敛成原因枚举。
 func sub2apiBillingErrorReason(err error) string {
+	var upstreamErr *priceMonitorUpstreamStatusError
+	if errors.As(err, &upstreamErr) {
+		return priceMonitorUpstreamErrorReason(err)
+	}
 	if errors.Is(err, errSub2APINotBilling) {
 		return priceMonitorRatioReasonSub2APIUnsupported
 	}
@@ -151,11 +158,11 @@ func sub2apiWorstCaseRatio(billing sub2apiKeyBilling) (float64, *float64, string
 const (
 	priceMonitorSub2APIMaxRejectedPerHost = 20
 	priceMonitorSub2APIRejectWindow       = time.Minute
-	// priceMonitorSub2APIRatioReserve 是留给倍率步骤的名额：取价（巡检的价格步骤与手动同步）
-	// 最多用到上限减去它。否则一个主机上有 20 把以上本地启用、上游已作废的密钥时，价格步骤
-	// 每轮都先把名额用完，倍率步骤里没被价格步骤问过的渠道永远轮不到。
-	priceMonitorSub2APIRatioReserve   = 5
+	// 取价、倍率巡检、成本监控共用 20 的被拒上限，分别使用 10、15、20，
+	// 给后两者各保留 5 把密钥的余量，避免先运行的步骤耗尽全部名额。
+	priceMonitorSub2APIRatioReserve   = 10
 	priceMonitorSub2APIPriceStepLimit = priceMonitorSub2APIMaxRejectedPerHost - priceMonitorSub2APIRatioReserve
+	priceMonitorSub2APIRatioLimit     = priceMonitorSub2APIMaxRejectedPerHost - 5
 )
 
 // priceMonitorSub2APIKeyLimiter 是进程内按主机计的被拒密钥限额（滑动窗口）。
@@ -417,7 +424,7 @@ func (p *priceMonitorSub2APIProber) fetch(ctx context.Context, channel *model.Ch
 	failure := priceMonitorRatioObservation{}
 	for _, key := range keys {
 		callCtx, cancel := context.WithTimeout(ctx, p.timeout)
-		billing, answered, err := p.run.fetchKeyBilling(callCtx, client, host, baseURL, key, priceMonitorSub2APIMaxRejectedPerHost)
+		billing, answered, err := p.run.fetchKeyBilling(callCtx, client, host, baseURL, key, priceMonitorSub2APIRatioLimit)
 		cancel()
 		if !answered {
 			if best.ok {

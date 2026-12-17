@@ -186,6 +186,126 @@ func TestEmployeeExportCRUDAndLimits(t *testing.T) {
 	require.ErrorIs(t, AuthorizeEmployeeExport(ctx, employee.Id), ErrEmployeeExportAccess)
 }
 
+func TestEmployeeQuotaTemplateSourceAndValidation(t *testing.T) {
+	employee, customer, usage := employeeExportFixture(t)
+	ctx := context.Background()
+	quota := &EmployeeExportTemplate{
+		Name: uniq("employee-quota"), DataSource: LogExportDataQuota, Enabled: true,
+		Columns: []string{"username", "hour", "channel_id", "channel_name", "quota"},
+		Format:  LogExportFormatCSVGz, Mode: LogExportModeDetail,
+		AllowedFilters: []string{"model_name", "use_group", "channel_id"},
+		Options:        LogExportOptions{Header: true, Timezone: "UTC"},
+	}
+	require.NoError(t, SaveEmployeeExportTemplate(ctx, quota, employee.Id))
+	t.Cleanup(func() { DB.Delete(&EmployeeExportTemplate{}, quota.Id) })
+	require.Equal(t, LogExportDataQuota, quota.DataSource)
+
+	var loaded EmployeeExportTemplate
+	require.NoError(t, DB.First(&loaded, quota.Id).Error)
+	require.Equal(t, LogExportDataQuota, loaded.DataSource)
+	require.Equal(t, quota.Columns, loaded.Columns)
+	usageList, err := ListEmployeeExportTemplatesForSource(ctx, LogExportDataUsage)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(usageList, func(item EmployeeExportTemplate) bool { return item.Key == usage.Key }))
+	require.False(t, slices.ContainsFunc(usageList, func(item EmployeeExportTemplate) bool { return item.Key == quota.Key }))
+	quotaList, err := ListEmployeeExportTemplatesForSource(ctx, LogExportDataQuota)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(quotaList, func(item EmployeeExportTemplate) bool { return item.Key == quota.Key }))
+	for _, item := range quotaList {
+		require.Equal(t, LogExportDataQuota, item.DataSource)
+	}
+	require.Empty(t, EmployeeBuiltinExportTemplatesForSource(LogExportDataQuota))
+
+	_, err = LookupEmployeeExportTemplateForSource(ctx, quota.Key, LogExportDataUsage)
+	require.ErrorIs(t, err, ErrEmployeeExportAccess)
+	resolved, err := LookupEmployeeExportTemplateForSource(ctx, quota.Key, LogExportDataQuota)
+	require.NoError(t, err)
+	require.Equal(t, LogExportDataQuota, resolved.DataSource)
+	legacy, err := LookupEmployeeExportTemplate(ctx, usage.Key)
+	require.NoError(t, err)
+	require.Equal(t, LogExportDataUsage, legacy.DataSource)
+
+	job := &LogExportJob{DataSource: LogExportDataQuota, UserID: employee.Id, EmployeeScope: &EmployeeExportScope{TemplateKey: quota.Key, CustomerIDs: []int{customer.Id}}}
+	require.NoError(t, ValidateEmployeeExportJob(ctx, job))
+	job.DataSource = LogExportDataUsage
+	require.ErrorIs(t, ValidateEmployeeExportJob(ctx, job), ErrEmployeeExportAccess)
+
+	for _, tc := range []struct {
+		name string
+		mut  func(*EmployeeExportTemplate)
+	}{
+		{"unknown source", func(tpl *EmployeeExportTemplate) { tpl.DataSource = "audit" }},
+		{"usage column", func(tpl *EmployeeExportTemplate) { tpl.Columns = []string{"cost_usd"} }},
+		{"root column", func(tpl *EmployeeExportTemplate) { tpl.Columns = []string{"node_name"} }},
+		{"duplicate column", func(tpl *EmployeeExportTemplate) { tpl.Columns = []string{"quota", "quota"} }},
+		{"xlsx", func(tpl *EmployeeExportTemplate) { tpl.Format = LogExportFormatXlsx }},
+		{"summary", func(tpl *EmployeeExportTemplate) {
+			tpl.Mode = LogExportModeSummary
+			tpl.SummaryDims = []string{"username"}
+		}},
+		{"usage filter", func(tpl *EmployeeExportTemplate) { tpl.AllowedFilters = []string{"group"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := *quota
+			invalid.Id = 0
+			invalid.Name = uniq("invalid-quota")
+			tc.mut(&invalid)
+			require.ErrorIs(t, SaveEmployeeExportTemplate(ctx, &invalid, employee.Id), ErrEmployeeExportInvalid)
+		})
+	}
+}
+
+func TestEmployeeQuotaTemplateSummaryValidation(t *testing.T) {
+	base := EmployeeExportTemplate{
+		Name: "quota-summary", DataSource: LogExportDataQuota, Enabled: true,
+		Columns: []string{"username", "user_id", "hour", "created_at", "model_name", "token_id", "token_name", "channel_id", "channel_name", "quota"},
+		Options: LogExportOptions{Header: true},
+	}
+	for _, tc := range []struct {
+		name           string
+		mode           string
+		format         string
+		dims           []string
+		columns        []string
+		allowedFilters []string
+		valid          bool
+	}{
+		{"detail", LogExportModeDetail, LogExportFormatCSVGz, []string{}, nil, nil, true},
+		{"summary", LogExportModeSummary, LogExportFormatXlsx, []string{"date", "token_name", "channel_name", "model_name"}, nil, nil, true},
+		{"both", LogExportModeBoth, LogExportFormatCSVGz, []string{"date", "model_name"}, nil, nil, true},
+		{"summary csv", LogExportModeSummary, LogExportFormatCSVGz, []string{"date"}, nil, nil, false},
+		{"both xlsx", LogExportModeBoth, LogExportFormatXlsx, []string{"date"}, nil, nil, false},
+		{"detail dimensions", LogExportModeDetail, LogExportFormatCSVGz, []string{"date"}, nil, nil, false},
+		{"empty dimensions", LogExportModeSummary, LogExportFormatXlsx, []string{}, nil, nil, false},
+		{"unknown dimension", LogExportModeSummary, LogExportFormatXlsx, []string{"username"}, nil, nil, false},
+		{"duplicate dimension", LogExportModeBoth, LogExportFormatCSVGz, []string{"date", "date"}, nil, nil, false},
+		{"channel ID only", LogExportModeSummary, LogExportFormatXlsx, []string{"channel_name"}, []string{"username", "channel_id", "quota"}, nil, true},
+		{"channel name only", LogExportModeSummary, LogExportFormatXlsx, []string{"channel_name"}, []string{"username", "channel_name", "quota"}, nil, true},
+		{"channel filter grants no output", LogExportModeSummary, LogExportFormatXlsx, []string{"channel_name"}, []string{"username", "quota"}, []string{"channel_id"}, false},
+		{"key fields required", LogExportModeSummary, LogExportFormatXlsx, []string{"token_name"}, []string{"username", "quota"}, nil, false},
+		{"model field required", LogExportModeSummary, LogExportFormatXlsx, []string{"model_name"}, []string{"username", "quota"}, nil, false},
+		{"date field required", LogExportModeSummary, LogExportFormatXlsx, []string{"date"}, []string{"username", "quota"}, nil, false},
+		{"detail key fields", LogExportModeDetail, LogExportFormatCSVGz, []string{}, []string{"username", "token_id", "token_name"}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl := base
+			tpl.Mode, tpl.Format, tpl.SummaryDims = tc.mode, tc.format, tc.dims
+			if tc.columns != nil {
+				tpl.Columns = tc.columns
+			}
+			if tc.allowedFilters != nil {
+				tpl.AllowedFilters = tc.allowedFilters
+			}
+			err := tpl.Validate()
+			if tc.valid {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrEmployeeExportInvalid)
+			}
+		})
+	}
+}
+
 func TestEmployeeExportQueryPlan(t *testing.T) {
 	_, customer, _ := employeeExportFixture(t)
 	prefix := "EXPLAIN "

@@ -36,6 +36,7 @@ import {
   transformFormDataToUpdatePayload,
   type ChannelFormValues,
 } from '../lib'
+import { applyChannelCostUpdate } from '../lib/channel-cost-monitor'
 import type { Channel } from '../types'
 
 type UseChannelMutateFormParams = {
@@ -78,6 +79,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
         if (!data.key?.trim()) {
           delete payload.key
         }
+        applyChannelCostUpdate(payload, data.cost_ratio, props.currentRow)
         if (!canEditSensitive) {
           for (const field of SENSITIVE_UPDATE_FIELDS) {
             delete payload[field]

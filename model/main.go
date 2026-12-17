@@ -373,6 +373,7 @@ func migrateDB() error {
 		&UserExtension{},
 		&EmployeeProfile{},
 		&ChannelCostConfig{},
+		&ChannelCostMonitor{},
 		&UserChannelExclusion{},
 		&UserChannelExclusionCleanup{},
 		&EmployeeCommissionLog{},

@@ -76,6 +76,12 @@ type Channel struct {
 	// 增改接口通过该字段透传，由渠道事务写入成本配置；GetChannel 读取时回填。
 	// 指针区分「未提供(nil)」与「显式设置」。
 	CostRatio *float64 `json:"cost_ratio,omitempty" gorm:"-"`
+	// CostRevision 是成本配置的条件写版本，只在管理接口中回填。
+	CostRevision *int64 `json:"cost_revision,omitempty" gorm:"-"`
+	// CostMonitor 是管理接口按需回填的监控配置与状态。
+	CostMonitor *ChannelCostMonitor `json:"cost_monitor,omitempty" gorm:"-"`
+	// CostMonitorDisabledAt 是成本监控自动禁用时刻，只能由服务端状态转换修改。
+	CostMonitorDisabledAt int64 `json:"cost_monitor_disabled_at" gorm:"bigint;not null;default:0"`
 
 	// —— 渠道每日金额上限（docs/design/channel-daily-quota-limit.md）——
 	// 配置列用真实列而非 setting JSON：筛选/排序需要进 SQL，批量设置需要原子 UPDATE。
@@ -667,7 +673,7 @@ func BatchInsertChannels(channels []Channel, creatorUserID ...int) error {
 					return err
 				}
 			}
-			if ratio := chunk[i].CostRatio; ratio != nil && *ratio >= 0 {
+			if ratio := chunk[i].CostRatio; ratio != nil {
 				if err := upsertChannelCostConfig(tx, chunk[i].Id, *ratio, ""); err != nil {
 					tx.Rollback()
 					return err
@@ -679,8 +685,8 @@ func BatchInsertChannels(channels []Channel, creatorUserID ...int) error {
 		return err
 	}
 	for i := range channels {
-		if ratio := channels[i].CostRatio; ratio != nil && *ratio >= 0 {
-			invalidateChannelCostCache(channels[i].Id)
+		if ratio := channels[i].CostRatio; ratio != nil {
+			commitChannelCostCacheInvalidation(channels[i].Id)
 		}
 	}
 	BumpSyncTopic(SyncTopicChannels)
@@ -823,6 +829,7 @@ func (channel *Channel) UpdateConfigurationLocked(daily DailyLimitEdit, audit *A
 		return err
 	}
 	ratio := channel.CostRatio
+	costRevision := channel.CostRevision
 	var auditBefore *Channel
 	var costAudit *AuditChanges
 	if audit != nil && ratio != nil && *ratio >= 0 {
@@ -929,19 +936,20 @@ func (channel *Channel) UpdateConfigurationLocked(daily DailyLimitEdit, audit *A
 			return err
 		}
 		channel.CostRatio = ratio
+		channel.CostRevision = costRevision
 		if err := channel.UpdateAbilities(tx); err != nil {
 			return err
 		}
-		if ratio != nil && *ratio >= 0 {
-			return upsertChannelCostConfig(tx, channel.Id, *ratio, "", costAudit)
+		if ratio != nil {
+			return writeChannelCostConfig(tx, channel.Id, *ratio, "", costRevision, true, true, costAudit)
 		}
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if ratio != nil && *ratio >= 0 {
-		invalidateChannelCostCache(channel.Id)
+	if ratio != nil {
+		commitChannelCostCacheInvalidation(channel.Id)
 	}
 	if audit != nil {
 		before, after := ChannelAuditSnapshot(auditBefore), ChannelAuditSnapshot(channel)
@@ -1259,6 +1267,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	// periodic channel sync: the keys of busy channels change status often, and
 	// each bump reloads the whole channel cache on every node.
 	bump := usingKey == "" && status != common.ChannelStatusAutoDisabled
+	manualStatusChange := usingKey == "" && status != common.ChannelStatusAutoDisabled
 	// Runs after the ability update deferred below.
 	defer func() {
 		if changed && bump {
@@ -1302,8 +1311,8 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			//CacheUpdateChannel(channelCache)
 			//return true
 		} else {
-			// 如果缓存渠道存在，且状态已是目标状态，直接返回
-			if channelCache.Status == status {
+			// 相同状态的人工操作仍可能需要清除成本熔断标记。
+			if channelCache.Status == status && (!manualStatusChange || channelCache.CostMonitorDisabledAt == 0) {
 				return false
 			}
 			CacheUpdateChannelStatus(channelId, status)
@@ -1337,7 +1346,8 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		overridesKeyExhaustion := channel.ChannelInfo.IsMultiKey && usingKey == "" &&
 			status == common.ChannelStatusManuallyDisabled && reason != ChannelStatusReasonAllKeysDisabled &&
 			channel.GetOtherInfo()["status_reason"] == ChannelStatusReasonAllKeysDisabled
-		if channel.Status == status && !overridesKeyExhaustion {
+		clearCostMonitorMark := manualStatusChange && channel.CostMonitorDisabledAt > 0
+		if channel.Status == status && !overridesKeyExhaustion && !clearCostMonitorMark {
 			return nil, nil
 		}
 
@@ -1366,6 +1376,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 			dailyLimitUpdates["daily_limit_period_start"] = channel.DailyLimitPeriodStart
 		}
 		updates := dailyLimitUpdates
+		if manualStatusChange {
+			updates["cost_monitor_disabled_at"] = 0
+		}
 		updates["status"] = channel.Status
 		if channel.ChannelInfo.IsMultiKey {
 			updates["channel_info"] = channel.ChannelInfo
@@ -1373,6 +1386,9 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		return updates, nil
 	})
 	shouldUpdateAbilities = shouldUpdateAbilities && written
+	if written && manualStatusChange {
+		CacheUpdateChannelCostMonitorMark(channelId, 0)
+	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		common.SysLog(common.LogText("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, status, err))
 	}
@@ -1400,6 +1416,7 @@ func EnableChannelByTag(tag string, audit ...*AuditChanges) error {
 	// 生成 SET，daily_limit_period_start 排在 status 之前（MySQL 按书写顺序求值）。
 	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(map[string]any{
 		"status":                    common.ChannelStatusEnabled,
+		"cost_monitor_disabled_at":  0,
 		"daily_limit_disabled_at":   0,
 		"daily_limit_disabled_date": 0,
 		"daily_limit_period_start": gorm.Expr("CASE WHEN daily_limit_recover_minutes > 0 AND status <> ? THEN ? ELSE daily_limit_period_start END",
@@ -1438,6 +1455,7 @@ func DisableChannelByTag(tag string, audit ...*AuditChanges) error {
 	}
 	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(map[string]any{
 		"status":                    common.ChannelStatusManuallyDisabled,
+		"cost_monitor_disabled_at":  0,
 		"daily_limit_disabled_at":   0,
 		"daily_limit_disabled_date": 0,
 	}).Error

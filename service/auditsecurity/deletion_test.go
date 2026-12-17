@@ -63,7 +63,7 @@ func TestAlertDeletionVisibilityVersionAndEvidence(t *testing.T) {
 	require.EqualValues(t, 1, count)
 }
 
-func TestAlertCleanupBoundsAndClosure(t *testing.T) {
+func TestAlertCleanupQueuesAllMatchingAlerts(t *testing.T) {
 	db := newWorkerTestDB(t)
 	ctx := t.Context()
 	old, recent := time.Now().Unix()-86400, time.Now().Unix()
@@ -86,11 +86,11 @@ func TestAlertCleanupBoundsAndClosure(t *testing.T) {
 	}
 	result, err := CleanupClosedAlerts(ctx, db, common.RoleAdminUser, old)
 	require.NoError(t, err)
-	require.Equal(t, 100, result.Queued)
-	require.True(t, result.HasMore)
+	require.Equal(t, 101, result.Queued)
+	require.False(t, result.HasMore)
 	result, err = CleanupClosedAlerts(ctx, db, common.RoleAdminUser, old)
 	require.NoError(t, err)
-	require.Equal(t, 1, result.Queued)
+	require.Zero(t, result.Queued)
 	require.False(t, result.HasMore)
 	var count int64
 	require.NoError(t, db.Model(&model.SecurityAlert{}).Where("purge_state = ?", "").Count(&count).Error)
@@ -207,8 +207,9 @@ func TestDeletionQueryPlans(t *testing.T) {
 	} else {
 		require.NoError(t, db.Exec("ANALYZE TABLE audit_security_alerts").Error)
 	}
+	activeGroups := db.Table("audit_security_response_links AS l").Select("l.alert_id").Joins("JOIN audit_security_response_groups AS g ON g.id = l.group_id").Where("g.state = ?", "active")
 	queries := map[string]*gorm.DB{
-		"idx_sec_cleanup_closed": model.SecurityVisibleQuery(db.Model(&model.SecurityAlert{}), 10).Select("id,version").Where("status = ? AND closed_at > 0 AND closed_at <= ? AND (purge_state = ? OR purge_state IS NULL)", "resolved", closed, "").Order("closed_at ASC").Order("id ASC").Limit(101),
+		"idx_sec_cleanup_closed": model.SecurityVisibleQuery(db.Model(&model.SecurityAlert{}), 10).Select("id,version").Where("status IN ? AND closed_at > 0 AND closed_at <= ? AND (purge_state = ? OR purge_state IS NULL)", []string{"resolved", "false_positive"}, closed, "").Where("id NOT IN (?)", activeGroups),
 		"idx_sec_purge_id":       db.Model(&model.SecurityAlert{}).Select("id,version").Where("purge_state = ?", "deleting").Order("id ASC").Limit(20),
 	}
 	for index, query := range queries {

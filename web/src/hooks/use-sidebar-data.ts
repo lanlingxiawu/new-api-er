@@ -163,8 +163,8 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
           ]
         : []),
       {
-        id: 'admin-resources',
-        title: t('Resources & Models'),
+        id: 'admin-operations',
+        title: t('Operations & Business'),
         adminOnly: true,
         items: [
           {
@@ -177,29 +177,6 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             url: '/models/metadata',
             icon: Box,
           },
-          {
-            title: t('Authenticity Detection'),
-            url: '/channels/detection',
-            icon: Activity,
-          },
-          {
-            title: t('Price monitor'),
-            url: '/price-monitor',
-            icon: BadgeDollarSign,
-          },
-          {
-            title: t('Node Pool'),
-            url: '/node-pool',
-            icon: Server,
-            requiredRole: ROLE.SUPER_ADMIN,
-          },
-        ],
-      },
-      {
-        id: 'admin-business',
-        title: t('Users & Business'),
-        adminOnly: true,
-        items: [
           {
             title: t('Users'),
             url: '/users',
@@ -214,6 +191,16 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Redemption Codes'),
             url: '/redemption-codes',
             icon: Ticket,
+          },
+          {
+            title: t('Authenticity Detection'),
+            url: '/channels/detection',
+            icon: Activity,
+          },
+          {
+            title: t('Price monitor'),
+            url: '/price-monitor',
+            icon: BadgeDollarSign,
           },
           {
             title: t('Employee Management'),
@@ -242,6 +229,12 @@ export function useSidebarData(badges: SidebarBadges = {}): SidebarData {
             title: t('Request processing'),
             url: '/request-processing',
             icon: Workflow,
+            requiredRole: ROLE.SUPER_ADMIN,
+          },
+          {
+            title: t('Node Pool'),
+            url: '/node-pool',
+            icon: Server,
             requiredRole: ROLE.SUPER_ADMIN,
           },
           // 请求日志和系统信息：可见性由 admin_menu.request_logs /

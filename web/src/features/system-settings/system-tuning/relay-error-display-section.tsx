@@ -381,7 +381,7 @@ export function RelayErrorDisplaySection({
       <div className='space-y-6'>
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Replace the error messages API users receive, so they cannot learn about your upstream providers. Admin logs always keep the original text, and retries and automatic channel disabling are not affected.'
+            'Replace the error messages API users receive, so they cannot learn about your upstream providers. Admin and employee logs show that same message only when a replace or edit rule matches. Keep, no match, and the default fallback still show the original. Retries and automatic channel disabling are not affected.'
           )}
         </p>
 
@@ -483,7 +483,7 @@ export function RelayErrorDisplaySection({
           </div>
           <p className='text-muted-foreground text-xs'>
             {t(
-              'Your request ID is always appended, so users can still report problems and you can find the original error in the logs.'
+              'Your request ID is always appended, so users can still report problems and you can find that log.'
             )}
           </p>
 

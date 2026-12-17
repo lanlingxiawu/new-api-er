@@ -642,12 +642,14 @@ func submitLogExportJob(c *gin.Context, job *model.LogExportJob) {
 func auditLogExportJobCreated(c *gin.Context, job *model.LogExportJob, extra ...map[string]interface{}) {
 	common.SetContextKey(c, constant.ContextKeyAuditLogged, true)
 	params := map[string]interface{}{
-		"data_source": job.EffectiveDataSource(),
-		"job_id":      job.JobID,
-		"start":       job.Filters.StartTimestamp,
-		"end":         job.Filters.EndTimestamp,
-		"columns":     len(job.Columns),
-		"format":      job.Format,
+		"data_source":  job.EffectiveDataSource(),
+		"job_id":       job.JobID,
+		"start":        job.Filters.StartTimestamp,
+		"end":          job.Filters.EndTimestamp,
+		"columns":      len(job.Columns),
+		"format":       job.Format,
+		"mode":         job.Mode,
+		"summary_dims": job.SummaryDims,
 	}
 	if scope := logExportFilterScope(job.Filters); scope != "" {
 		params["filters"] = scope
@@ -815,14 +817,18 @@ func GetLogExportJobs(c *gin.Context) {
 	if isSelfLogExportRoute(c) {
 		maxRange = operation_setting.GetLogExportSetting().GetUserMaxRangeSec()
 	}
-	common.ApiSuccess(c, gin.H{
+	response := gin.H{
 		"jobs":                page.Jobs,
 		"next_cursor":         page.NextCursor,
 		"has_more":            page.HasMore,
 		"enabled":             operation_setting.GetLogExportSetting().Enabled && (!isSelfLogExportRoute(c) || operation_setting.GetLogSetting().UserExportEnabled),
 		"max_range_sec":       maxRange,
 		"risk_export_enabled": access.AuditSecurityExport,
-	})
+	}
+	if access.Scope == "quota_admin" {
+		response["summary_dimensions"] = model.QuotaSummaryDimensions()
+	}
+	common.ApiSuccess(c, response)
 }
 
 func logExportRequestAccess(c *gin.Context) model.LogExportAccess {
@@ -956,7 +962,7 @@ func GetLogExportDownloadURL(c *gin.Context) {
 		return
 	}
 
-	token, err := model.CreateManagedLogExportDownloadToken(job.JobID, access.UserID, part, access.Scope)
+	token, err := model.CreateManagedLogExportDownloadTokenForJob(job, access.UserID, part, access.Scope)
 	if err != nil {
 		common.SysError("log export: create download token failed: " + err.Error())
 		common.ApiErrorI18n(c, i18n.MsgLogExportUnavailable)

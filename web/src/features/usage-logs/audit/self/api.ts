@@ -36,6 +36,14 @@ export interface SelfSecurityPage {
   next_cursor: string
 }
 
+export interface SelfSecurityUnreadCount {
+  count: number
+  latest?: {
+    updated_at: number
+    alert_id: number
+  }
+}
+
 export interface SelfSecurityDetail {
   alert: SelfSecurityAlert
   events: { action: string; at: number; ip: string; success: boolean }[]
@@ -51,11 +59,12 @@ export interface SelfSecurityDetail {
 export async function selfSecurityGet<T>(
   path: string,
   signal: AbortSignal,
-  params?: Record<string, unknown>
+  params?: Record<string, unknown>,
+  disableDuplicate = false
 ): Promise<T> {
   const { data } = await api.get<ApiResponse<T>>(
     `/api/audit/self/security/${path}`,
-    { signal, params }
+    { signal, params, disableDuplicate }
   )
   if (!data.success || data.data == null) {
     throw createServerError(data, t('Failed to load audit records'))

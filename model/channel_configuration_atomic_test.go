@@ -10,7 +10,7 @@ import (
 
 func TestChannelCreationRollsBackCostFailure(t *testing.T) {
 	db := newAdminTokenModelDB(t)
-	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}))
+	require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}, &ChannelCostMonitor{}))
 	zero := 0.0
 	channels := []Channel{{Name: "atomic-create", Key: "secret", Models: "m", Group: "default", CostRatio: &zero}}
 	tables := []any{&Channel{}, &Ability{}, &ChannelCreator{}}
@@ -35,6 +35,7 @@ func TestChannelCreationRollsBackCostFailure(t *testing.T) {
 	require.NoError(t, BatchInsertChannels(channels, 41))
 	t.Cleanup(func() {
 		db.Where("channel_id = ?", channels[0].Id).Delete(&ChannelCostConfig{})
+		db.Where("channel_id = ?", channels[0].Id).Delete(&ChannelCostMonitor{})
 		db.Where("channel_id = ?", channels[0].Id).Delete(&Ability{})
 		db.Where("channel_id = ?", channels[0].Id).Delete(&ChannelCreator{})
 		db.Unscoped().Delete(&Channel{}, channels[0].Id)
@@ -49,12 +50,13 @@ func TestChannelUpdateConfigurationRollsBackAssociatedFailures(t *testing.T) {
 	for _, failure := range []string{"daily_limit", "abilities", "cost"} {
 		t.Run(failure, func(t *testing.T) {
 			db := newAdminTokenModelDB(t)
-			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}))
+			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &ChannelCreator{}, &ChannelCostConfig{}, &ChannelCostMonitor{}))
 			channels := []Channel{{Name: "before", Key: "old-secret", Models: "old", Group: "default", DailyQuotaLimit: 100}}
 			require.NoError(t, BatchInsertChannels(channels, 41))
 			id := channels[0].Id
 			t.Cleanup(func() {
 				db.Where("channel_id = ?", id).Delete(&ChannelCostConfig{})
+				db.Where("channel_id = ?", id).Delete(&ChannelCostMonitor{})
 				db.Where("channel_id = ?", id).Delete(&Ability{})
 				db.Where("channel_id = ?", id).Delete(&ChannelCreator{})
 				db.Unscoped().Delete(&Channel{}, id)

@@ -74,8 +74,6 @@ func TestRecomputeAfterRepricingClearsDifferenceAndLoss(t *testing.T) {
 	assert.True(t, row.Prices["official"].Different, "official 8 now differs from 12")
 	assert.Equal(t, priceMonitorUnavailableMissing, row.Prices["models-dev"].UnavailableReason, "missing cells are kept as they are")
 
-	require.NotNil(t, row.RepairFloor)
-	assert.Equal(t, 6.0, row.RepairFloor.Current["model_ratio"], "Current comes from the live option value, which the snapshot file does not store")
 	assert.Zero(t, next.ComparisonModelCounts.LossRisk)
 
 	// base is shared with readers and must not change.

@@ -101,8 +101,8 @@ func recomputePriceMonitorSnapshot(base PriceMonitorSnapshot) (PriceMonitorSnaps
 	}
 	contexts := buildPriceMonitorLossContexts(channels, sourceNames, next.ChannelCosts)
 	applyPriceMonitorLossVerdicts(next.SourceHeaders, next.MatrixItems, contexts)
-	applyPriceMonitorRepairFloors(next.SourceHeaders, next.MatrixItems, contexts)
 
+	next.ItemCount = countPriceMonitorFlaggedItems(next.MatrixItems)
 	next.ComparisonModelCounts = countPriceMonitorComparisonModels(next.SourceHeaders, next.MatrixItems)
 	next.ComparisonModelCounts.CostRatioMismatch = countPriceMonitorCostRatioMismatch(next.ChannelCosts)
 	return next, nil
@@ -170,6 +170,9 @@ func resetPriceMonitorCellComparison(cell PriceMonitorPriceCell) PriceMonitorPri
 	cell.OutputDifferent = false
 	cell.PriceDifferent = false
 	cell.ModeDifferent = false
+	cell.ComparisonStatus = ""
+	cell.ComparisonReason = ""
+	cell.Differences = nil
 	if len(cell.Lanes) > 0 {
 		lanes := make([]PriceMonitorPriceLane, 0, len(cell.Lanes))
 		for _, lane := range cell.Lanes {

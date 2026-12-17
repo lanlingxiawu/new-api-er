@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -21,6 +22,15 @@ func GetLogExportFilterOptions(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
 	defer cancel()
 	employee := isEmployeeExportRoute(c)
+	source := model.LogExportDataUsage
+	if employee {
+		var err error
+		source, err = model.NormalizeEmployeeExportDataSource(c.Query("data_source"))
+		if err != nil {
+			employeeExportError(c, err)
+			return
+		}
+	}
 	field, keyword := c.Query("field"), c.Query("keyword")
 	if len(keyword) > 128 {
 		employeeExportError(c, model.ErrEmployeeExportInvalid)
@@ -115,7 +125,11 @@ func GetLogExportFilterOptions(c *gin.Context) {
 	}
 	var ids []int
 	if employee {
-		if field != "model_name" && field != "token_name" && field != "group" {
+		allowedFields := []string{"model_name", "token_name", "group"}
+		if source == model.LogExportDataQuota {
+			allowedFields = []string{"model_name", "use_group", "channel_id"}
+		}
+		if !slices.Contains(allowedFields, field) {
 			employeeExportError(c, model.ErrEmployeeExportAccess)
 			return
 		}
@@ -123,7 +137,7 @@ func GetLogExportFilterOptions(c *gin.Context) {
 			employeeExportError(c, err)
 			return
 		}
-		template, err := model.LookupEmployeeExportTemplate(ctx, c.Query("template_id"))
+		template, err := model.LookupEmployeeExportTemplateForSource(ctx, c.Query("template_id"), source)
 		if err != nil {
 			employeeExportError(c, err)
 			return
@@ -154,7 +168,7 @@ func GetLogExportFilterOptions(c *gin.Context) {
 		return
 	}
 	filter := model.LogExportFilter{StartTimestamp: start, EndTimestamp: end}
-	if employee {
+	if employee && source == model.LogExportDataUsage {
 		if rawType, provided := c.GetQuery("type"); provided {
 			logType, err := strconv.Atoi(rawType)
 			if err != nil || logType < model.LogTypeUnknown || logType > model.LogTypeLogin {
@@ -163,6 +177,53 @@ func GetLogExportFilterOptions(c *gin.Context) {
 			}
 			filter.LogType = logType
 		}
+	}
+	if employee && source == model.LogExportDataQuota {
+		if _, provided := c.GetQuery("type"); provided {
+			employeeExportError(c, model.ErrEmployeeExportInvalid)
+			return
+		}
+		if field == "channel_id" {
+			employeeExportError(c, model.ErrEmployeeExportAccess)
+			return
+		}
+		var customerGroups []string
+		if err := model.DB.WithContext(ctx).Model(&model.User{}).Where("id IN ?", ids).Distinct().Pluck("group", &customerGroups).Error; err != nil {
+			employeeExportError(c, err)
+			return
+		}
+		ratios := ratio_setting.GetGroupRatioCopy()
+		usable := make(map[string]struct{})
+		for _, customerGroup := range customerGroups {
+			for name := range service.GetUserUsableGroups(customerGroup) {
+				if _, ok := ratios[name]; ok && name != "auto" {
+					usable[name] = struct{}{}
+				}
+			}
+		}
+		groupNames := make([]string, 0, len(usable))
+		for name := range usable {
+			groupNames = append(groupNames, name)
+		}
+		slices.Sort(groupNames)
+		if field == "use_group" {
+			search := strings.ToLower(strings.TrimSpace(keyword))
+			items := make([]model.LogExportFilterOption, 0, len(groupNames))
+			for _, name := range groupNames {
+				if strings.Contains(strings.ToLower(name), search) {
+					items = append(items, model.LogExportFilterOption{Value: name, Label: name})
+				}
+			}
+			common.ApiSuccess(c, gin.H{"items": items, "next_cursor": ""})
+			return
+		}
+		items, next, err := model.LogExportModelOptions(ctx, keyword, c.Query("cursor"), groupNames)
+		if err != nil {
+			employeeExportError(c, err)
+			return
+		}
+		common.ApiSuccess(c, gin.H{"items": items, "next_cursor": next})
+		return
 	}
 	items, next, err := model.LogExportFilterOptions(ctx, filter, field, keyword, c.Query("cursor"), ids)
 	if err != nil {

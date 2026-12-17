@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// H3: the settings dialog always sends the three channel-cost-check fields
+// H3: the settings dialog always sends the channel-cost-check fields and global monitor switch
 // (web/src/features/system-settings/models/price-monitor-panel.tsx saveMutation) and
 // validatePriceMonitorSettingsRequest forwards them, so model/config_group.go priceMonitorFields
 // must list them; otherwise SaveConfigGroup rejects every save from the UI as "not editable".
@@ -35,8 +35,10 @@ func TestBranchAuditPriceMonitorSettingsSaveAcceptsChannelCostFields(t *testing.
 	restorePriceMonitorSettingForAudit(t)
 
 	logs, refresh, maxAge := 8, 6, 7
+	globalMonitorEnabled := false
 	values, ok := validatePriceMonitorSettingsRequest(priceMonitorSettingsRequest{
 		Enabled:                   true,
+		ChannelCostMonitorEnabled: &globalMonitorEnabled,
 		IntervalMinutes:           360,
 		TimeoutSeconds:            10,
 		UpstreamLogQueriesPerHost: &logs,
@@ -51,9 +53,13 @@ func TestBranchAuditPriceMonitorSettingsSaveAcceptsChannelCostFields(t *testing.
 	require.Equal(t, 8, saved.UpstreamLogQueriesPerHost)
 	require.Equal(t, 6, saved.UpstreamRatioRefreshHours)
 	require.Equal(t, 7, saved.UpstreamRatioMaxAgeDays)
+	require.False(t, saved.ChannelCostMonitorEnabled)
 	var option model.Option
 	require.NoError(t, model.DB.Where(model.Option{Key: "price_monitor_setting.upstream_ratio_max_age_days"}).Take(&option).Error)
 	require.Equal(t, "7", option.Value, "persisted, so the value survives a restart")
+	option = model.Option{}
+	require.NoError(t, model.DB.Where(model.Option{Key: "price_monitor_setting.channel_cost_monitor_enabled"}).Take(&option).Error)
+	require.Equal(t, "false", option.Value)
 }
 
 // SaveConfigGroup is also reachable without the controller's validation, so it must refuse
@@ -68,6 +74,7 @@ func TestBranchAuditPriceMonitorSaveConfigGroupRejectsInvalidCostFields(t *testi
 		"negative log queries":      {"upstream_log_queries_per_host": "-1"},
 		"refresh of zero hours":     {"upstream_ratio_refresh_hours": "0"},
 		"max age above 30 days":     {"upstream_ratio_max_age_days": "31"},
+		"invalid global switch":     {"channel_cost_monitor_enabled": "not-bool"},
 		"interval above 30 days":    {"interval_minutes": "43201"},
 		"interval that overflows":   {"interval_minutes": "9223372036854775807"},
 		"unknown field still fails": {"not_a_field": "1"},
@@ -233,7 +240,7 @@ func TestBranchAuditPriceMonitorSub2APIRatioStepReusesPriceStepAnswers(t *testin
 	run := newPriceMonitorSub2APIRun()
 	results, _ := fetchUpstreamPricingSources(withPriceMonitorSub2APIRun(context.Background(), run), upstreams[:3], 5)
 	require.Len(t, results, 3)
-	require.Equal(t, 3*priceMonitorOfficialMaxKeys, len(api.billingCalls), "the price step asks each of the 15 keys once")
+	require.Equal(t, priceMonitorSub2APIPriceStepLimit, len(api.billingCalls), "the price step asks only its reserved share of keys")
 	require.Equal(t, priceMonitorSub2APIPriceStepLimit, len(api.billingCalls), "and that is its whole share of the cap")
 
 	fetcher := newPriceMonitorUpstreamRatioFetcher(2*time.Second, run)
@@ -241,15 +248,11 @@ func TestBranchAuditPriceMonitorSub2APIRatioStepReusesPriceStepAnswers(t *testin
 		got := fetcher.sub2api(context.Background(), channels[id])
 		require.Equal(t, priceMonitorRatioReasonRejected, got.reason, "channel %d: the price step's answer is reused", id)
 	}
-	require.Equal(t, priceMonitorSub2APIPriceStepLimit, len(api.billingCalls), "keys already answered in this round are not sent again")
+	require.Equal(t, priceMonitorSub2APIRatioLimit, len(api.billingCalls), "the ratio step checks the channel the price step could not reach, then uses its share")
 
 	fourth := fetcher.sub2api(context.Background(), channels[4])
-	require.Equal(t, priceMonitorRatioReasonRejected, fourth.reason, "the reserved share lets the ratio step check a channel the price step never reached")
-	require.Equal(t, priceMonitorSub2APIMaxRejectedPerHost, len(api.billingCalls))
-
-	fifth := fetcher.sub2api(context.Background(), channels[5])
-	require.Equal(t, priceMonitorRatioReasonWaiting, fifth.reason, "the whole cap is used; the channel is retried next round")
-	require.Equal(t, priceMonitorSub2APIMaxRejectedPerHost, len(api.billingCalls))
+	require.Equal(t, priceMonitorRatioReasonWaiting, fourth.reason, "the ratio share is used; the channel is retried next round")
+	require.Equal(t, priceMonitorSub2APIRatioLimit, len(api.billingCalls))
 }
 
 // A successful answer is reused as well (one billing request per key per round), while a transient
@@ -299,11 +302,11 @@ func TestBranchAuditPriceMonitorSub2APIRejectedKeyCapSpansCalls(t *testing.T) {
 	require.Equal(t, priceMonitorSub2APIPriceStepLimit, len(api.billingCalls), "further calls within the window send no keys")
 	require.Equal(t, priceMonitorRatioReasonRejected, newPriceMonitorUpstreamRatioFetcher(2*time.Second, nil).sub2api(context.Background(), channels[1]).reason,
 		"the ratio step still has its reserved share")
-	require.Equal(t, priceMonitorSub2APIMaxRejectedPerHost, len(api.billingCalls))
+	require.Equal(t, priceMonitorSub2APIRatioLimit, len(api.billingCalls))
 
 	clock.Advance(priceMonitorSub2APIRejectWindow)
 	_, _ = fetchUpstreamPricingSources(context.Background(), upstreams, 5)
-	require.Equal(t, priceMonitorSub2APIMaxRejectedPerHost+priceMonitorSub2APIPriceStepLimit, len(api.billingCalls), "once the window has passed, keys are sent again")
+	require.Equal(t, priceMonitorSub2APIRatioLimit+priceMonitorSub2APIPriceStepLimit, len(api.billingCalls), "once the window has passed, keys are sent again")
 }
 
 // Concurrent senders never push the rejected-key count past the cap: a slot is reserved before

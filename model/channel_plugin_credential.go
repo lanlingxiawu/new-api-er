@@ -181,6 +181,9 @@ func UpdateTaskPluginChannelLocked(channelID int, update func(channel *Channel, 
 			"other_info":   target.OtherInfo,
 			"channel_info": target.ChannelInfo,
 		}
+		if statusChanged && enabled {
+			updates["cost_monitor_disabled_at"] = 0
+		}
 		return tx.Model(&Channel{}).Where("id = ?", channelID).Updates(updates).Error
 	})
 	if err != nil {
@@ -346,6 +349,9 @@ func UpdateScheduledChannelLocked(ctx context.Context, channelID int, update fun
 // stored key. Call it only inside UpdateScheduledChannelLocked, after locating
 // the key again; a manual disable can never be undone by a plugin.
 func SetScheduledChannelKeyStatus(channel *Channel, keyIndex, status int, reason string) bool {
+	if status == common.ChannelStatusEnabled && IsCostMonitorDisabled(channel) {
+		return false
+	}
 	if channel.Status != common.ChannelStatusEnabled && channel.Status != common.ChannelStatusAutoDisabled {
 		return false
 	}

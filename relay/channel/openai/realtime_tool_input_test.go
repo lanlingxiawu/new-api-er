@@ -107,7 +107,8 @@ func TestRealtimeToolInputSelection(t *testing.T) {
 				wantInputText += toolTokens
 			}
 			a := newRealtimeStreamAccounting()
-			require.NoError(t, a.finishRound(c, info, local))
+			_, _, err := a.finishRound(c, info, local)
+			require.NoError(t, err)
 			require.Equal(t, before, *local, "工具估算只补入选定用量，不污染原始局部计数")
 			require.Equal(t, tc.source, info.StreamResult.UsageSource)
 			require.Equal(t, wantInputText, a.usage.InputTokenDetails.TextTokens)

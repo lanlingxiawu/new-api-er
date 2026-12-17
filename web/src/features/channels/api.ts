@@ -40,6 +40,7 @@ import type {
   Channel,
   ChannelAccountBalanceResponse,
   ChannelBalanceResponse,
+  ChannelCostMonitor,
   ChannelOpsResponse,
   ChannelTestResponse,
   CopyChannelParams,
@@ -205,6 +206,64 @@ export async function searchChannels(
 export async function getChannel(id: number): Promise<GetChannelResponse> {
   const res = await api.get(`/api/channel/${id}`)
   return res.data
+}
+
+export type ChannelCostMonitorUpdate = {
+  enabled: boolean
+  platform: ChannelCostMonitor['platform']
+  threshold_percent: number
+  baseline_mode: 'current' | 'upstream'
+}
+
+export type ChannelCostMonitorStatus = ChannelCostMonitor & {
+  global_enabled: boolean
+}
+
+export async function getChannelCostMonitor(
+  channelId: number
+): Promise<ChannelCostMonitorStatus> {
+  const response = await api.get<{
+    success: boolean
+    data: ChannelCostMonitorStatus
+  }>(`/api/channel/${channelId}/cost_monitor`)
+  return requireServerSuccess(response.data).data
+}
+
+export async function updateChannelCostMonitor(
+  channelId: number,
+  data: ChannelCostMonitorUpdate
+): Promise<ChannelCostMonitor> {
+  const response = await api.put<{
+    success: boolean
+    data: ChannelCostMonitor
+  }>(`/api/channel/${channelId}/cost_monitor`, data, channelActionConfig())
+  return requireServerSuccess(response.data).data
+}
+
+export async function confirmChannelCostMonitor(
+  channelId: number,
+  ratio: number,
+  enableChannel: boolean
+): Promise<ChannelCostMonitor> {
+  const response = await api.post<{
+    success: boolean
+    data: ChannelCostMonitor
+  }>(
+    `/api/channel/${channelId}/cost_monitor/confirm`,
+    { ratio, enable_channel: enableChannel },
+    channelActionConfig()
+  )
+  return requireServerSuccess(response.data).data
+}
+
+export async function unlockChannelCostMonitor(
+  channelId: number
+): Promise<ChannelCostMonitor> {
+  const response = await api.post<{
+    success: boolean
+    data: ChannelCostMonitor
+  }>(`/api/channel/${channelId}/cost_monitor/unlock`, {}, channelActionConfig())
+  return requireServerSuccess(response.data).data
 }
 
 /**

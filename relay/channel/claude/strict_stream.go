@@ -30,6 +30,9 @@ const maxClaudeFrameBytes = relaycommon.MaxStreamFrameBytes
 // errClaudeIncompleteFrame 表示读到 EOF 时仍残留没有空行结束的非空 SSE 帧。
 var errClaudeIncompleteFrame = errors.New("incomplete SSE frame at end of response")
 
+// errClaudeReplyStopped 表示回复插件已在严格流中拦停后续下游写出并发送终止错误帧。
+var errClaudeReplyStopped = errors.New("stream stopped by reply plugin")
+
 // claudeFrameRead 是读取工作者交给响应处理者的一帧数据或终止信号。
 type claudeFrameRead struct {
 	raw []byte // 包含原始分隔符的完整 SSE 帧副本；读取失败时为空。
@@ -385,9 +388,9 @@ func validClaudeBillingCounters(node gjson.Result, depth int, remaining *int) bo
 }
 
 // writeClaudeFrame 完整写入一帧并刷新下游，识别短写、刷新失败及取消，写入 panic 转为错误。
-// 参数 c：下游请求及响应写入器；raw：待原样写出的完整帧；terminal：是否为允许在受管超时后写出的终止错误。
+// 参数 c：下游请求及响应写入器；session：当前尝试的流式会话（可为空）；raw：待原样写出的完整帧；terminal：是否为允许在受管超时后写出的终止错误。
 // 返回 err：写出结果；nil 仅表示服务器写入/刷新检查通过，不证明客户端应用已经读取。
-func writeClaudeFrame(c *gin.Context, raw []byte, terminal bool) (err error) {
+func writeClaudeFrame(c *gin.Context, session *relaycommon.StreamSession, raw []byte, terminal bool) (err error) {
 	var observer *relaycommon.StreamTerminationRecorder
 	if value, ok := c.Get(relaycommon.StreamResponseCaptureKey); ok {
 		if capture, ok := value.(*relaycommon.StreamResponseCapture); ok && capture != nil {
@@ -400,12 +403,18 @@ func writeClaudeFrame(c *gin.Context, raw []byte, terminal bool) (err error) {
 			observer.Observe("gateway", "panic", err)
 		}
 	}()
+	if !terminal && session != nil && session.ReplyStopError() != nil {
+		return errClaudeReplyStopped
+	}
 	if err = c.Request.Context().Err(); err != nil && !(terminal && service.IsRelayRequestTimeout(c)) {
 		observer.ObserveContext()
 		return err
 	}
 	helper.ExtendWriteDeadline(c)
 	n, err := c.Writer.Write(raw)
+	if !terminal && session != nil && session.ReplyStopError() != nil {
+		return errClaudeReplyStopped
+	}
 	if err != nil {
 		observer.Observe("downstream", "write", err)
 		return err
@@ -428,6 +437,9 @@ func writeClaudeFrame(c *gin.Context, raw []byte, terminal bool) (err error) {
 		writer = u.Unwrap()
 	}
 	err = http.NewResponseController(writer).Flush()
+	if !terminal && session != nil && session.ReplyStopError() != nil {
+		return errClaudeReplyStopped
+	}
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		observer.Observe("downstream", "flush", err)
 		return err
@@ -581,8 +593,53 @@ func strictClaudeStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 	var outputEstimator service.StreamTokenEstimator // 仅消费成功写出并刷新后的内容；跨帧保留词类和权重，避免分批取整。
 	var receivedEstimator service.StreamTokenEstimator
 	receivedOutput := 0
+	var deliveredTracker *relaycommon.StreamSession
+	if info.FinishReply != nil {
+		// 安装回复插件时，严格流不能按上游原文累计已交付估算；改为在底层刷新成功时按实际放行内容计量。
+		deliveredTracker = relaycommon.NewStreamSession(types.RelayFormatClaude)
+		var deliveredScanner relaycommon.StreamFrameScanner
+		var deliveredBuf []byte
+		info.OnReplyDelivered = func(chunk []byte) {
+			if len(chunk) == 0 {
+				return
+			}
+			deliveredBuf = append(deliveredBuf, chunk...)
+			for {
+				end := deliveredScanner.End(deliveredBuf)
+				if end == 0 {
+					break
+				}
+				frame := deliveredBuf[:end]
+				deliveredBuf = deliveredBuf[end:]
+				eventName, payload := relaycommon.StreamFramePayload(frame)
+				if len(payload) == 0 || string(payload) == "[DONE]" || relaycommon.IsStreamErrorEvent(eventName, payload) {
+					continue
+				}
+				deliveredTracker.CommitDelivery(payload)
+				text := deliveredTracker.TakeDeliveredText()
+				if strings.TrimSpace(text) != "" {
+					result.EffectiveContent = true
+				}
+				if text != "" {
+					estimatedOutput += outputEstimator.Add(info.UpstreamModelName, text)
+				}
+				if deliveredTracker.Snapshot().Effective {
+					result.EffectiveContent = true
+				}
+			}
+		}
+		defer func() {
+			info.OnReplyDelivered = nil
+		}()
+	}
 loop:
 	for {
+		if stopErr := info.StreamSession.ReplyStopError(); stopErr != nil {
+			endErr = stopErr
+			reason = relaycommon.StreamEndReasonReplyStopped
+			errorDelivered = info.StreamSession.ReplyErrorDelivered()
+			break
+		}
 		// 已观察到的下游取消优先于队列中的后续帧，避免继续采用取消后的用量。
 		if c.Request.Context().Err() != nil {
 			observer.ObserveContext()
@@ -602,8 +659,13 @@ loop:
 			endErr = context.DeadlineExceeded
 			break loop
 		case <-pingC:
-			if err := writeClaudeFrame(c, []byte(": PING\n\n"), false); err != nil {
-				reason = relaycommon.StreamEndReasonClientGone
+			if err := writeClaudeFrame(c, info.StreamSession, []byte(": PING\n\n"), false); err != nil {
+				if errors.Is(err, errClaudeReplyStopped) {
+					reason = relaycommon.StreamEndReasonReplyStopped
+					errorDelivered = info.StreamSession.ReplyErrorDelivered()
+				} else {
+					reason = relaycommon.StreamEndReasonClientGone
+				}
 				endErr = err
 				break loop
 			}
@@ -651,8 +713,13 @@ loop:
 					endErr = errors.New("known SSE event has no JSON data")
 					break loop
 				}
-				if err := writeClaudeFrame(c, frame.raw, false); err != nil {
-					reason = relaycommon.StreamEndReasonClientGone
+				if err := writeClaudeFrame(c, info.StreamSession, frame.raw, false); err != nil {
+					if errors.Is(err, errClaudeReplyStopped) {
+						reason = relaycommon.StreamEndReasonReplyStopped
+						errorDelivered = info.StreamSession.ReplyErrorDelivered()
+					} else {
+						reason = relaycommon.StreamEndReasonClientGone
+					}
 					endErr = err
 					break loop
 				}
@@ -784,22 +851,41 @@ loop:
 				patched := patchClaudeMessageDeltaUsageData(data, buildFinalClaudeUsage(confirmedClaudeUsage(result.Diagnostic.UsageEvidence)))
 				raw = []byte("event: message_delta\ndata: " + patched + "\n\n")
 			}
-			if err = writeClaudeFrame(c, raw, false); err != nil {
-				reason = relaycommon.StreamEndReasonClientGone
+			if err = writeClaudeFrame(c, info.StreamSession, raw, false); err != nil {
+				if errors.Is(err, errClaudeReplyStopped) {
+					reason = relaycommon.StreamEndReasonReplyStopped
+					errorDelivered = info.StreamSession.ReplyErrorDelivered()
+				} else {
+					reason = relaycommon.StreamEndReasonClientGone
+				}
 				endErr = err
 				break loop
 			}
 			countClaudeStreamBillableTools(info, &response)
-			if strings.TrimSpace(content) != "" {
-				result.EffectiveContent = true
-			}
-			if content != "" {
-				estimatedOutput += outputEstimator.Add(info.UpstreamModelName, content)
+			if info.FinishReply == nil {
+				if strings.TrimSpace(content) != "" {
+					result.EffectiveContent = true
+				}
+				if content != "" {
+					estimatedOutput += outputEstimator.Add(info.UpstreamModelName, content)
+				}
 			}
 			if response.Type == "message_stop" {
 				break loop
 			}
 		}
+	}
+	if reason != relaycommon.StreamEndReasonClientGone && info.FinishReply != nil {
+		// 先结束回复插件，释放尾帧或捕获 endStream 拦停/写错误，再固定终止状态与用量结算。
+		info.FinishReply()
+	}
+	if stopErr := info.StreamSession.ReplyStopError(); stopErr != nil {
+		reason = relaycommon.StreamEndReasonReplyStopped
+		endErr = stopErr
+		errorDelivered = info.StreamSession.ReplyErrorDelivered()
+	} else if writeErr := info.StreamSession.ReplyWriteError(); writeErr != nil && reason == relaycommon.StreamEndReasonDone {
+		reason = relaycommon.StreamEndReasonClientGone
+		endErr = writeErr
 	}
 	// 中间件超时按上游超时处理，与用户取消区分；清理资源前先固定异常分类。
 	switch reason {
@@ -828,19 +914,19 @@ loop:
 	// 先关闭上游再写终止错误，避免下游慢写继续拖延上游生成。
 	cleanup()
 	genericFailure := i18n.Translate(i18n.LangEn, i18n.MsgClaudeStreamFailed)
-	if upstreamError {
+	if upstreamError && reason != relaycommon.StreamEndReasonReplyStopped {
 		// 管理员配置的错误提示替换命中时，不再原样转发上游错误帧。
 		_, upstreamPayload := relaycommon.StreamFramePayload(upstreamErrorFrame)
 		if message, forward := service.PresentStreamTerminalMessage(c, upstreamPayload, genericFailure); forward {
-			service.WriteRelayTerminalError(c, func() { errorDelivered = writeClaudeFrame(c, upstreamErrorFrame, true) == nil })
+			service.WriteRelayTerminalError(c, func() { errorDelivered = writeClaudeFrame(c, info.StreamSession, upstreamErrorFrame, true) == nil })
 		} else {
 			payload, _ := common.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}})
 			service.WriteRelayTerminalError(c, func() {
-				errorDelivered = writeClaudeFrame(c, []byte("event: error\ndata: "+string(payload)+"\n\n"), true) == nil
+				errorDelivered = writeClaudeFrame(c, info.StreamSession, []byte("event: error\ndata: "+string(payload)+"\n\n"), true) == nil
 			})
 		}
 	}
-	if result.Failed && !result.ClientGone && !upstreamError && (c.Request.Context().Err() == nil || service.IsRelayRequestTimeout(c)) {
+	if result.Failed && !result.ClientGone && !upstreamError && !errorDelivered && reason != relaycommon.StreamEndReasonReplyStopped && (c.Request.Context().Err() == nil || service.IsRelayRequestTimeout(c)) {
 		// 即使内容块尚未关闭，也只发送官方格式 error，不伪造 stop_reason 或成功结束事件。
 		// 我方时限切断时说明是超时（timeout_error 与带秒数的提示），不说成上游失败。
 		fallback, timedOut := service.StreamTerminalFailureText(c)
@@ -851,7 +937,7 @@ loop:
 		message, _ := service.PresentStreamTerminalMessage(c, nil, fallback)
 		payload, _ := common.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": errorType, "message": message}})
 		service.WriteRelayTerminalError(c, func() {
-			errorDelivered = writeClaudeFrame(c, []byte("event: error\ndata: "+string(payload)+"\n\n"), true) == nil
+			errorDelivered = writeClaudeFrame(c, info.StreamSession, []byte("event: error\ndata: "+string(payload)+"\n\n"), true) == nil
 		})
 	}
 	if result.Failed && !result.ClientGone {

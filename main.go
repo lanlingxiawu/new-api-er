@@ -142,6 +142,10 @@ func main() {
 			return service.ScanScheduledPlugins(ctx)
 		})
 	}
+	service.RegisterSyncTopic(model.SyncTopicChannelCosts, func(context.Context) error {
+		model.ResetChannelCostCache()
+		return nil
+	})
 	service.RegisterSyncTopic(model.SyncTopicAuthz, func(context.Context) error { return authz.ReloadPolicy() })
 	service.RegisterSyncTopic(model.SyncTopicPlugins, controller.SyncTaskPluginsOnceContext)
 	service.RegisterSyncTopic(model.SyncTopicOAuthProviders, func(context.Context) error { return oauth.LoadCustomProviders() })

@@ -99,7 +99,7 @@ func RecoverChannelFromDailyLimit(channelId int, todayStatDate int64) (bool, err
 	}
 
 	res := DB.Model(&Channel{}).
-		Where("id = ? AND status = ? AND daily_limit_disabled_at > 0 AND daily_limit_disabled_date < ? AND daily_limit_recover_minutes = 0",
+		Where("id = ? AND status = ? AND cost_monitor_disabled_at = 0 AND daily_limit_disabled_at > 0 AND daily_limit_disabled_date < ? AND daily_limit_recover_minutes = 0",
 			channelId, common.ChannelStatusAutoDisabled, todayStatDate).
 		Updates(map[string]any{
 			"status":                    common.ChannelStatusEnabled,
@@ -120,7 +120,7 @@ func RecoverChannelFromDailyLimit(channelId int, todayStatDate int64) (bool, err
 
 // timedRecoveryDueWhere 是「限时模式、被本功能禁用、且已满恢复间隔」的判定。
 // 只用加法与乘法比较，SQLite / MySQL / PostgreSQL 三库通用。
-const timedRecoveryDueWhere = "status = ? AND daily_limit_disabled_at > 0 AND daily_limit_recover_minutes > 0 " +
+const timedRecoveryDueWhere = "status = ? AND cost_monitor_disabled_at = 0 AND daily_limit_disabled_at > 0 AND daily_limit_recover_minutes > 0 " +
 	"AND daily_limit_auto_recover = 1 AND daily_limit_disabled_at + daily_limit_recover_minutes * 60 <= ?"
 
 // RecoverChannelFromTimedLimit 限时恢复模式下，禁用满 N 分钟后恢复渠道并开启新一轮。
@@ -341,7 +341,7 @@ func LoadDailyLimitConfigs() ([]DailyLimitConfig, error) {
 func ListDailyLimitRecoveryCandidates(todayStatDate int64, enabledAfter int64) ([]int, error) {
 	var ids []int
 	query := DB.Model(&Channel{}).
-		Where("status = ? AND daily_limit_disabled_at > 0 AND daily_limit_disabled_date < ? AND daily_limit_auto_recover = ? AND daily_limit_recover_minutes = 0",
+		Where("status = ? AND cost_monitor_disabled_at = 0 AND daily_limit_disabled_at > 0 AND daily_limit_disabled_date < ? AND daily_limit_auto_recover = ? AND daily_limit_recover_minutes = 0",
 			common.ChannelStatusAutoDisabled, todayStatDate, 1)
 	if enabledAfter > 0 {
 		// 全局开关重新打开后不补做关闭期间遗留的自动恢复，避免「一开开关就批量放行」。
