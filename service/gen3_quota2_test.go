@@ -63,7 +63,7 @@ func TestQuota2_CheckAndSendQuotaNotify(t *testing.T) {
 		UserSetting: dto.UserSetting{},
 	}
 	// quota+pre consumed pushes remaining under the warning threshold => notify path.
-	checkAndSendQuotaNotify(info, 50, 40)
+	checkAndSendQuotaNotify(info)
 	// gopool.Go is async fire-and-forget (Rule 0); give it a moment to run.
 	time.Sleep(150 * time.Millisecond)
 }
@@ -76,7 +76,7 @@ func TestQuota2_CheckAndSendQuotaNotify_NotifyTypes(t *testing.T) {
 			UserQuota:   100,
 			UserSetting: dto.UserSetting{NotifyType: nt},
 		}
-		checkAndSendQuotaNotify(info, 50, 40)
+		checkAndSendQuotaNotify(info)
 	}
 	time.Sleep(150 * time.Millisecond)
 }

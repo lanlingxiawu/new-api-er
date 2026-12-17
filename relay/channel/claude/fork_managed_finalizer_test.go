@@ -179,7 +179,7 @@ func TestForkClaudeResponsesUnmanagedFailureRemainsIncomplete(t *testing.T) {
 		require.Nil(t, apiErr)
 		require.False(t, info.StreamSession.Active())
 		require.Equal(t, 91, usage.PromptTokens)
-		require.Zero(t, usage.CompletionTokens)
+		require.Positive(t, usage.CompletionTokens)
 		require.NotContains(t, rec.Body.String(), "event: response.completed")
 		require.Contains(t, rec.Body.String(), "event: response.failed")
 		tools := 0

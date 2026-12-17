@@ -39,7 +39,6 @@ func (dynamicGinWriter) Write(p []byte) (int, error) {
 	defer common.LogWriterMu.RUnlock()
 	return gin.DefaultWriter.Write(p)
 }
-
 func newGormLogger(w io.Writer) logger.Interface {
 	slowThresholdMs := common.GetEnvOrDefault("SQL_SLOW_THRESHOLD_MS", defaultSlowThresholdMs)
 	if slowThresholdMs < 0 || slowThresholdMs > maxSlowThresholdMs {
@@ -64,12 +63,18 @@ type sanitizedLogWriter struct {
 }
 
 func (s *sanitizedLogWriter) Printf(format string, args ...any) {
-	if !common.DebugEnabled {
-		for i, arg := range args {
-			if err, ok := arg.(error); ok {
-				args[i] = SanitizeDBError(err)
-			}
+	for i, arg := range args {
+		err, ok := arg.(error)
+		if !ok {
+			continue
 		}
+		if dbErr, ok := errors.AsType[*databaseError](err); ok {
+			err = dbErr.cause
+		}
+		if !common.DebugEnabled {
+			err = SanitizeDBError(err)
+		}
+		args[i] = err
 	}
 	s.delegate.Printf(format, args...)
 }

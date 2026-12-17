@@ -223,7 +223,12 @@ func GetLogsSelfStat(c *gin.Context) {
 	if !ok {
 		return
 	}
-	filter.Username = c.GetString("username")
+	userId := c.GetInt("id")
+	if userId <= 0 {
+		common.ApiError(c, common.NewMessage("Invalid user ID"))
+		return
+	}
+	filter.UserID = userId
 	// Preserve the existing self-stat channel filter; identity comes from auth.
 	filter.Channel, _ = strconv.Atoi(c.Query("channel"))
 	if c.GetInt("role") < common.RoleAdminUser {
@@ -233,23 +238,13 @@ func GetLogsSelfStat(c *gin.Context) {
 			return
 		}
 	}
-	quotaNum, err := model.SumUsedQuotaWithFilter(c.Request.Context(), filter)
+	stat, err := model.SumUsedQuotaWithFilter(c.Request.Context(), filter)
 	if err != nil {
 		logger.LogError(c, "log query failed: "+err.Error())
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		return
 	}
-	c.JSON(200, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"quota": quotaNum.Quota,
-			"rpm":   quotaNum.Rpm,
-			"tpm":   quotaNum.Tpm,
-			//"token": tokenNum,
-		},
-	})
-	return
+	common.ApiSuccess(c, stat)
 }
 
 func GetEmployeeCustomerLogsStat(c *gin.Context) {

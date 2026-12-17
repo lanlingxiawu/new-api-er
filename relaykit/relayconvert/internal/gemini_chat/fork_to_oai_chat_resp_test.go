@@ -393,8 +393,7 @@ func TestStream_FunctionCallToolCalls(t *testing.T) {
 		},
 	}
 	out, _ := StreamResponseGeminiChat2OpenAI(resp)
-	require.NotNil(t, out.Choices[0].FinishReason)
-	assert.Equal(t, types.FinishReasonToolCalls, *out.Choices[0].FinishReason)
+	assert.Nil(t, out.Choices[0].FinishReason)
 	tcs := out.Choices[0].Delta.ToolCalls
 	require.Len(t, tcs, 1)
 	require.NotNil(t, tcs[0].Index)
@@ -478,8 +477,7 @@ func TestStream_UnmarshalableFunctionArgsDropsToolCall(t *testing.T) {
 	}
 	out, _ := StreamResponseGeminiChat2OpenAI(resp)
 	require.Len(t, out.Choices, 1)
-	require.NotNil(t, out.Choices[0].FinishReason)
-	assert.Equal(t, types.FinishReasonToolCalls, *out.Choices[0].FinishReason)
+	assert.Nil(t, out.Choices[0].FinishReason)
 	assert.Empty(t, out.Choices[0].Delta.ToolCalls)
 }
 

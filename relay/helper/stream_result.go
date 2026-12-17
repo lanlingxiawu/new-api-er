@@ -64,6 +64,10 @@ func (r *StreamResult) ConversionError(err error) {
 func (r *StreamResult) Stop(err error) {
 	if err != nil {
 		r.recordError("upstream_protocol_error", err)
+		var apiErr *types.NewAPIError
+		if errors.As(err, &apiErr) {
+			r.status.MarkFailed(string(apiErr.GetErrorCode()), apiErr.ToOpenAIError().Type, apiErr.StatusCode)
+		}
 	}
 	r.status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
 	r.stopped = true

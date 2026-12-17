@@ -29,15 +29,15 @@ func GetGroups(c *gin.Context) {
 
 func GetUserGroups(c *gin.Context) {
 	usableGroups := make(map[string]map[string]any)
-	userId := c.GetInt("id")
-	// Fetch the user cache once and reuse both the group and the parsed
-	// exclusive ratios across the loop below, instead of re-reading the cache
-	// (and re-resolving) per group.
 	userGroup := ""
 	var userRatios map[string]float64
-	if userCache, err := model.GetUserCache(userId); err == nil {
-		userGroup = userCache.Group
-		userRatios = userCache.GetGroupRatios()
+	// /api/user/groups is public, so anonymous requests have no user id and use the public groups.
+	// Fetch the user cache once and reuse both the group and the parsed exclusive ratios across the loop.
+	if userId := c.GetInt("id"); userId > 0 {
+		if userCache, err := model.GetUserCache(userId); err == nil {
+			userGroup = userCache.Group
+			userRatios = userCache.GetGroupRatios()
+		}
 	}
 	userUsableGroups := service.GetUserUsableGroups(userGroup)
 	for groupName := range ratio_setting.GetGroupRatioCopy() {

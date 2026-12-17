@@ -89,8 +89,19 @@ end
 return {1, count, ttl}
 `
 
+// statusClientClosedRequest is the nginx convention for a request the client
+// abandoned before the server responded. It is never seen by the client and
+// only keeps access logs from counting the abort as a server error.
+const statusClientClosedRequest = 499
+
 var inMemoryRateLimiter common.InMemoryRateLimiter
 
+// requestCanceledByClient reports whether a Redis rate limit failure was caused
+// by the client closing its request. A deadline or any other Redis failure is
+// still a server error, so the limiter keeps failing closed for those.
+func requestCanceledByClient(c *gin.Context, err error) bool {
+	return errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled)
+}
 func redisIPRateLimitKey(mark string, clientIP string) string {
 	return fmt.Sprintf("%s:ip:%s:%s", redisRateLimitNamespace, mark, clientIP)
 }
@@ -190,6 +201,10 @@ func takeRateLimit(c *gin.Context, maxRequestNum int, duration int64, key string
 			if !allowed {
 				writeRateLimited(c, ttlSeconds)
 			}
+			return
+		}
+		if requestCanceledByClient(c, err) {
+			c.AbortWithStatus(statusClientClosedRequest)
 			return
 		}
 		if degradationCount, shouldLog := shouldLogRateLimitDegradation(); shouldLog {

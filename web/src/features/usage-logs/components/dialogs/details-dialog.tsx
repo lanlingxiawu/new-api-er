@@ -83,7 +83,8 @@ function LogDetailsSession(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [showUpstreamComparison, setShowUpstreamComparison] = useState(false)
-  const typeConfig = getLogTypeConfig(props.log.type)
+  const other = parseLogOther(props.log.other)
+  const typeConfig = getLogTypeConfig(props.log.type, other)
   const [section, setSection] = useState<LogDetailSection>('billing')
   useEffect(() => {
     if (!props.open) {

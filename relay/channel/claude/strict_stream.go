@@ -910,6 +910,9 @@ loop:
 	info.StreamStatus.SetEndReason(reason, nil)
 	if result.Failed {
 		info.StreamStatus.MarkFailed("", "", 0)
+		if endErr != nil && !info.StreamStatus.HasErrors() {
+			info.StreamStatus.RecordError(endErr.Error())
+		}
 	}
 	// 先关闭上游再写终止错误，避免下游慢写继续拖延上游生成。
 	cleanup()

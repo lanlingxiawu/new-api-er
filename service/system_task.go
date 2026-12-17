@@ -674,7 +674,7 @@ func NewSystemTaskProgressReporter(task *model.SystemTask, runnerID string) func
 
 func failSystemTask(task *model.SystemTask, runnerID string, err error) {
 	logger.LogWarn(context.Background(), common.LogText("system task %s failed: %v", task.TaskID, err))
-	message := err.Error()
+	message := common.PublicError(err).Error()
 	if task.Type == model.SystemTaskTypeLogCleanup {
 		message = "cleanup.failed"
 	}

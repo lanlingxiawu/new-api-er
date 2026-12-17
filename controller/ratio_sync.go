@@ -569,7 +569,7 @@ func fetchUpstreamPricingSources(requestContext context.Context, upstreams []dto
 			}
 			if lastErr != nil {
 				logger.LogWarn(requestContext, common.LogText("http error on %s: %s", chItem.Name, lastErr.Error()))
-				ch <- upstreamResult{Name: uniqueName, Err: lastErr.Error()}
+				ch <- upstreamResult{Name: uniqueName, Err: common.PublicError(lastErr).Error()}
 				return
 			}
 			defer resp.Body.Close()
@@ -798,7 +798,7 @@ func fetchUpstreamPricingSources(requestContext context.Context, upstreams []dto
 			testResults = append(testResults, dto.TestResult{
 				Name:   r.Name,
 				Status: "error",
-				Error:  r.Err,
+				Error:  common.PublicErrorText(r.Err),
 			})
 		} else {
 			testResults = append(testResults, dto.TestResult{

@@ -219,6 +219,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		// ordinary non-stream path still applies. Nothing was adapted after all.
 		abandonUpstreamStreamAdaptation(c, info)
 		usage, newApiErr = adaptor.DoResponse(c, httpResp, info)
+		if newApiErr == nil {
+			newApiErr = WaiveEmptyStreamFailure(c, info)
+		}
 	}
 	if newApiErr != nil {
 		// reset status code 重置状态码

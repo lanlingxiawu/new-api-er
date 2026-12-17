@@ -135,7 +135,7 @@ func TestRealtimeErrorEventsFollowRules(t *testing.T) {
 	received, _, _ := realtimeErrorDisplayRun(t, []string{realtimeRecoverableUpstreamError, realtimeFatalUpstreamError})
 	require.Len(t, received, 2, "%v", received)
 	assert.Equal(t, realtimeRecoverableUpstreamError, received[0], "kept: the event as received")
-	assert.Contains(t, received[1], `"message":"dial tcp ***.***.***.***:443 failed"`, "edited, from the masked text")
+	assert.Contains(t, received[1], `"message":"dial tcp ***.***.***.*** failed"`, "edited, from the masked text")
 	assert.NotContains(t, received[1], "event_up_2")
 }
 

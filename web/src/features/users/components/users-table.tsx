@@ -286,6 +286,7 @@ export function UsersTable() {
             title: t('Exclusive Ratio'),
             options: exclusiveRatioOptions,
             singleSelect: true,
+            translateOptionLabels: false,
           },
         ],
       }}

@@ -88,7 +88,7 @@ func TestOpenWebSocketObservesStreamGate(t *testing.T) {
 					ChannelId:            910_002,
 					ChannelBaseUrl:       upstream.URL,
 					UpstreamModelName:    "test-model",
-					ChannelOtherSettings: dto.ChannelOtherSettings{AdvancedCustom: plugin.Meta.ChannelRelayConfig(nil)},
+					ChannelOtherSettings: dto.ChannelOtherSettings{AdvancedCustom: plugin.Meta.ChannelRelayConfig(nil, nil)},
 				},
 			}
 			gate := &relaycommon.StreamResponseGate{}

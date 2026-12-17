@@ -44,11 +44,11 @@ data: {"type":"message_stop"}
 				require.Equal(t, "upstream", info.StreamResult.UsageSource)
 			} else {
 				// Exercise the generic finalizer with the real Claude marker extraction.
-				state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+				state := &Stream{ClaudeResponseInfo: &ClaudeResponseInfo{Usage: &dto.Usage{}}}
 				for _, frame := range strings.Split(body, "\n\n") {
 					_, data, ok := strings.Cut(frame, "data: ")
 					if ok {
-						require.Nil(t, HandleStreamResponseData(c, info, state, data))
+						require.Nil(t, state.HandleData(c, info, data))
 					}
 				}
 				info.StreamSession.Complete()

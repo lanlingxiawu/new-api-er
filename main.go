@@ -297,7 +297,13 @@ func main() {
 			shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 			defer cancel()
-			return srv.Shutdown(shutdownCtx)
+			if err := srv.Shutdown(shutdownCtx); err != nil {
+				return err
+			}
+			if err := controller.WaitForAccountEmails(shutdownCtx); err != nil {
+				common.SysError(common.LogText("Timed out waiting for account emails during shutdown"))
+			}
+			return nil
 		},
 		func() {
 			// Stop flush loop, flush to DB, drain remainder to fallback file.
@@ -320,7 +326,6 @@ func main() {
 			model.FlushBatchUpdate()
 		},
 	)
-
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()

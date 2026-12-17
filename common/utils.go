@@ -273,7 +273,7 @@ func StripRequestIds(message string) string {
 }
 
 func MessageWithRequestId(message string, id string) string {
-	cleaned := StripRequestIds(message)
+	cleaned := StripRequestIds(PublicErrorText(message))
 	if cleaned == "" {
 		return fmt.Sprintf("(request id: %s)", id)
 	}

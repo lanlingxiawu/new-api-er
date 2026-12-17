@@ -298,6 +298,7 @@ export const channelFormSchema = z
     tls_insecure_skip_verify: z.boolean().optional(),
     stream_protocol_validation: z.boolean().nullable().optional(),
     claude_stream_validation: z.boolean().nullable().optional(),
+    no_charge_empty_failure: z.boolean().optional(),
     pass_through_body_enabled: z.boolean().optional(),
     responses_websocket_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
@@ -332,6 +333,9 @@ export const channelFormSchema = z
     upstream_model_update_ignored_models: z.string().optional(),
     // The bound plugin's channel settings (type 62, stored in settings JSON)
     plugin_config: z.record(z.string(), z.unknown()).optional(),
+    // Switches of the bound plugin's relay routes that differ from their
+    // defaults (type 61, stored in settings JSON)
+    plugin_routes: z.record(z.string(), z.boolean()).optional(),
     // Their values as typed, null until edited (not sent to backend)
     plugin_config_draft: z
       .record(z.string(), z.unknown())
@@ -551,6 +555,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   tls_insecure_skip_verify: false,
   stream_protocol_validation: undefined as boolean | null | undefined,
   claude_stream_validation: null as boolean | null,
+  no_charge_empty_failure: false,
   pass_through_body_enabled: false,
   responses_websocket_enabled: false,
   system_prompt: '',
@@ -580,6 +585,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   upstream_model_update_ignored_models: '',
   advanced_custom: '',
   plugin_config: {},
+  plugin_routes: {},
   plugin_config_draft: null,
 }
 
@@ -606,6 +612,7 @@ export function transformChannelToFormDefaults(
     tls_insecure_skip_verify: false,
     stream_protocol_validation: undefined as boolean | null | undefined,
     claude_stream_validation: null as boolean | null,
+    no_charge_empty_failure: false,
     pass_through_body_enabled: false,
     responses_websocket_enabled: false,
     system_prompt: '',
@@ -644,6 +651,7 @@ export function transformChannelToFormDefaults(
           typeof parsed.claude_stream_validation === 'boolean'
             ? parsed.claude_stream_validation
             : null,
+        no_charge_empty_failure: parsed.no_charge_empty_failure === true,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
         responses_websocket_enabled:
           parsed.responses_websocket_enabled === true,
@@ -683,6 +691,7 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateIgnoredModels = ''
   let advancedCustom = ''
   let pluginConfig: Record<string, unknown> = {}
+  let pluginRoutes: Record<string, boolean> = {}
 
   if (channel.settings) {
     try {
@@ -725,6 +734,13 @@ export function transformChannelToFormDefaults(
       }
       if (isJsonObjectValue(parsed.plugin_config)) {
         pluginConfig = parsed.plugin_config
+      }
+      if (isJsonObjectValue(parsed.plugin_routes)) {
+        pluginRoutes = Object.fromEntries(
+          Object.entries(parsed.plugin_routes).filter(
+            (entry): entry is [string, boolean] => typeof entry[1] === 'boolean'
+          )
+        )
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -788,6 +804,7 @@ export function transformChannelToFormDefaults(
     // 必须走 quotaUnitsToDollars，不能自己除 QuotaPerUnit——该函数还处理 Tokens 模式、
     // 自定义货币与汇率。
     plugin_config: pluginConfig,
+    plugin_routes: pluginRoutes,
     plugin_config_draft: null,
     daily_quota_limit_amount:
       channel.daily_quota_limit > 0
@@ -948,6 +965,9 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   }
   if (formData.tls_insecure_skip_verify === true) {
     settingObj.tls_insecure_skip_verify = true
+  }
+  if (formData.no_charge_empty_failure === true) {
+    settingObj.no_charge_empty_failure = true
   }
 
   // 账号余额查询配置同样存在 setting 里，而 setting 是整体覆盖的：漏写就等于清空。
@@ -1129,6 +1149,14 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     settingsObj.plugin_config = formData.plugin_config
   } else {
     delete settingsObj.plugin_config
+  }
+  if (
+    formData.type === CHANNEL_TYPE_TASK_PLUGIN &&
+    Object.keys(formData.plugin_routes ?? {}).length > 0
+  ) {
+    settingsObj.plugin_routes = formData.plugin_routes
+  } else {
+    delete settingsObj.plugin_routes
   }
 
   return JSON.stringify(settingsObj)

@@ -34,6 +34,9 @@ const (
 	// time a client reading at streamMinClientRate needs for the data.
 	streamWriteTimeout  = relaycommon.StreamWriteTimeout
 	streamMinClientRate = 8 << 10 // bytes per second
+	// maxNonEventText bounds what is kept of upstream text sent outside SSE
+	// events in a stream that carries none.
+	maxNonEventText = 2 << 10
 )
 
 func getScannerBufferSize() int {
@@ -130,9 +133,25 @@ func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// StreamScannerOption customizes StreamScannerHandler behavior.
+type StreamScannerOption func(*streamScannerConfig)
+
+type streamScannerConfig struct {
+	isFirstResponse func(data string) bool
+}
+
+// WithFirstResponsePredicate delays info.SetFirstResponseTime until a
+// non-[DONE] SSE data frame satisfies pred. A nil predicate preserves the
+// default behavior of recording the first non-[DONE] data frame.
+func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.isFirstResponse = pred
+	}
+}
+
 // StreamScannerHandler 选择受管单所有者读取或既有扫描流程；仅受管入口执行统一异常终止。
 // 参数 c 为下游请求，resp 为原始上游，info 保存会话，dataHandler 负责各渠道 JSON 转换，sr 返回转换结果。
-func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult), opts ...StreamScannerOption) {
 
 	if resp == nil || dataHandler == nil {
 		return
@@ -143,6 +162,13 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	if info.StreamSession.Active() {
 		managedStreamScannerHandler(c, resp, info, dataHandler)
 		return
+	}
+
+	var cfg streamScannerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	// Finish the request keepalive before changing headers. The scanner owns
@@ -156,6 +182,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	if !info.MainStreamMode() || info.StreamStatus == nil {
 		info.StreamStatus = relaycommon.NewStreamStatus()
 	}
+	// Text the upstream sends outside SSE events before its first event, such
+	// as a JSON error body returned with status 200, explains a stream that
+	// never produces one. Only the scanner goroutine writes it, and it is read
+	// after that goroutine has exited.
+	receivedBefore := info.ReceivedResponseCount
+	var nonEventText strings.Builder
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -342,13 +374,23 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			data, hasDataPrefix := strings.CutPrefix(data, "data:")
 			data = strings.TrimSpace(data)
 			if !hasDataPrefix && data != "[DONE]" {
+				field, _, _ := strings.Cut(data, ":")
+				sseField := field == "" || field == "event" || field == "id" || field == "retry"
+				if info.ReceivedResponseCount == receivedBefore && !sseField && nonEventText.Len() < maxNonEventText {
+					if nonEventText.Len() > 0 {
+						nonEventText.WriteByte('\n')
+					}
+					nonEventText.WriteString(data[:min(len(data), maxNonEventText-nonEventText.Len())])
+				}
 				continue
 			}
 			if data == "" {
 				continue
 			}
 			if data != "[DONE]" {
-				info.SetFirstResponseTime()
+				if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
+					info.SetFirstResponseTime()
+				}
 				info.ReceivedResponseCount++
 
 				select {
@@ -396,6 +438,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	}
 
 	cleanup()
+	if info.ReceivedResponseCount == receivedBefore {
+		info.StreamStatus.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""), c.Writer.Size())
+	}
 	// All stream goroutines have joined. Done from a successfully delivered
 	// protocol completion can now correct a cancellation that won while its
 	// callback was still running. Bare EOF and failed writes never qualify.
