@@ -4,7 +4,7 @@
 
 2026-11-23 扩展：每条规则现支持按请求分组限定范围，Auto 使用实际请求组，日志和自助导出沿用相同语义。数据结构、兼容规则和验证记录见[按请求分组配置错误替换](group-relay-error-display.md)。
 
-2026-12-09 扩展：管理员（含 root）和员工日志在明确命中规则时也展示普通用户对应的 `content`；仅全局兜底、未命中和 `keep` 不改写。详见[管理员与员工日志展示命中的用户错误提示](admin-employee-relay-error-display.md)。
+2026-12-09 扩展：管理员（含 root）和员工日志在明确命中规则时也展示普通用户对应的提示。2026-12-21 修正：特权视图 `content` 保留原样提示，明确命中规则时新增 `replaced_content` 存放用户视角提示；列表显示原样提示（普通用户列表仍显示替换后的 `content`），详情同时显示两者。详见[管理员、Root 与员工日志展示原样提示与用户视角提示](admin-employee-dual-relay-error-display.md) 与 [原设计修正记录](admin-employee-relay-error-display.md)。
 
 ## 1. 目标与范围
 
@@ -15,10 +15,10 @@
 **范围内**：
 - 中转接口（`/v1/*`、`/v1beta/*` 等 relay 路由）返回给客户端的错误：非流式错误 JSON、流式终止错误帧、本地分发错误（无可用渠道等）、超时提示。
 - 用户在"使用日志"里看到的**错误日志内容**（目前直接显示上游原文）。
-- 管理员和员工日志中明确命中规则的 `content`：显示普通用户对应内容；原始 `other` 诊断字段不改写。
+- 管理员、root 和员工日志列表中的原样 `content`；日志详情同时显示原样提示与用户视角提示（规则命中时放在 `replaced_content`）；原始 `other` 诊断字段不改写。
 
 **范围外**：
-- 未命中规则、仅触发全局兜底或命中 `keep` 的管理员/员工日志内容，以及系统日志：保持原文。
+- 未命中规则、仅触发全局兜底或命中 `keep` 时，特权日志不生成 `replaced_content`，只显示原样提示；系统日志保持原文。
 - 重试判断、自动禁用渠道的关键词匹配：继续基于原文（替换只发生在"交给客户端"的最后一步）。
 - Midjourney / 异步任务接口的错误（格式各异，第二期再做）。
 - 成功响应里的上游痕迹（见 §10 附带发现，另行处理）。
@@ -151,7 +151,7 @@
   → 【新增】错误类日志的 content 按当前配置改写后返回（读取时改写，库里保留原文）
 ```
 
-读取时改写而不是写入时改写：规则调整后历史日志立即生效；原文仍在库里供管理员查。
+读取时改写而不是写入时改写：规则调整后历史日志立即生效；原文仍在库里，管理员/root/员工日志列表保留原样 `content`，命中规则时另返回用户视角的 `replaced_content` 供详情展示；普通用户列表仍显示改写后的 `content`。
 
 ### 4.1 用户日志的改写细节
 
@@ -173,14 +173,14 @@
 
 **`other` 的改写方式**：只解码一层（`map[string]json.RawMessage`），只替换被改写的字段，其余字段保持原始 JSON，超出 float64 精度的整数不失真；没有任何改写时 `other` 原样返回，不重新编码。员工视图去渠道名同样如此。
 
-管理员日志接口不经过 `formatUserLogs`。`FormatAdminLogs` / `FormatRootLogs` 在角色投影前复用同一匹配输入和 `DecideRelayError`，仅当 `decision.Replace && decision.RuleIndex >= 0 && !decision.Truncated` 时改写 `content`。`Truncated` 是 keep 或未命中上的长度保护，管理员/员工仍看库存原文；全局兜底（`RuleIndex == -1`）不适用。`other.error_type/error_code/status_code` 与其他排障字段保持原值。
+管理员日志接口不经过 `formatUserLogs`。`FormatAdminLogs` / `FormatRootLogs` 在角色投影前复用同一匹配输入和 `DecideRelayError`，仅当 `decision.Replace && decision.RuleIndex >= 0 && !decision.Truncated` 时填充 `replaced_content`（追加请求 ID 并执行与用户视图一致的公开错误脱敏），`content` 保持原样提示。`Truncated` 是 keep 或未命中上的长度保护；全局兜底（`RuleIndex == -1`）不生成替换提示。`other.error_type/error_code/status_code` 与其他排障字段保持原值。
 
 **自助导出**（`/api/log/self/export`）：「详情」列对错误日志做同样的改写（`model.MaskErrorLogContentForUser`），兜底文案按导出请求的语言，`admin_info` 的任何内容都不会出现。**管理员导出**保持原文，并在「详情」后追加 `; stream_error: <上游原文>`（`other.admin_info.stream_error`，即已扣费流式失败的上游原文）：旧同步导出 `/api/log/export` 用 `model.AdminLogExportContent`，导出中心的 `content` 列（导出中心仅管理员可用）同样处理，因此该列 `NeedOther: true`：勾选「详情」时查询会带上 `logs.other`。代价：只选基础列 + 「详情」的自定义模板此前不读 `other`，现在每行多读一列 `other`（一行通常几百字节到几 KB，大批量导出的读取量与内存随之增加）；已勾选任何 `other` 派生列的模板（包括默认模板与旧 14 列模板里的 `retry_chain`）本来就读 `other`，不受影响。
 
 **渠道信息（与本功能开关无关，始终生效，与上游一致）**：
 - 写入：错误日志只在 `channel_id` 列记录渠道，`other` 顶层不再写 `channel_id` / `channel_name` / `channel_type`（`controller/relay.go` `channelErrorLogOther`、`service/error.go`）。
 - 普通用户的日志列表与令牌查询：`formatUserLogs` 走上游原样的 `model/log_other.go` `formatLogOtherJSON`（用户可见性），去掉 `admin_info` / `root_info` / `audit_info` 与历史敏感键 `channel_id` / `channel_name` / `channel_type` / `reject_reason`，覆盖库里的旧行。其余值按原始 JSON 透传（超出 float64 精度的整数不失真）；`other` 为空时返回空，无法解析时返回 `{}`。顶层的 `channel`（渠道编号列）与上游请求 ID 照常返回，与上游相同。
-- 员工查看客户日志（`model.formatEmployeeLogs`）：去掉渠道名（列与旧行 `other` 顶层的 `channel_name`）以及仅 root / 审计可见的 `root_info`、`audit_info`（员工是普通用户账号，连管理员视图都不含 `root_info`）；其余值保持原始 JSON，没有要去掉的键时 `other` 原样返回，无法解析且含这些键时返回 `{}`（与用户视图一致，截断的行不会漏出片段）。保留渠道编号供定位，**保留 `admin_info`**：员工日志页按管理员字段展示渠道列（`admin_info.use_channel` 重试链、`channel_affinity`、`multi_key_index`，`web/src/features/usage-logs` 中 `showAdminFields` 对员工为真），这是有意的设计。明确命中 `replace/edit` 规则时，员工看到的 `content` 与普通用户一致；`keep`、未命中和仅全局兜底仍显示原文。规则命中不会改写 `admin_info.stream_error` / `stream_error_code` / `stream_error_message` 或其他诊断字段。
+- 员工查看客户日志（`model.formatEmployeeLogs`）：去掉渠道名（列与旧行 `other` 顶层的 `channel_name`）以及仅 root / 审计可见的 `root_info`、`audit_info`（员工是普通用户账号，连管理员视图都不含 `root_info`）；其余值保持原始 JSON，没有要去掉的键时 `other` 原样返回，无法解析且含这些键时返回 `{}`（与用户视图一致，截断的行不会漏出片段）。保留渠道编号供定位，**保留 `admin_info`**：员工日志页按管理员字段展示渠道列（`admin_info.use_channel` 重试链、`channel_affinity`、`multi_key_index`，`web/src/features/usage-logs` 中 `showAdminFields` 对员工为真），这是有意的设计。明确命中 `replace/edit` 规则时，员工日志列表仍显示原样提示，详情额外显示 `replaced_content`（用户视角提示）；`keep`、未命中和仅全局兜底不生成替换提示。规则命中不会改写 `admin_info.stream_error` / `stream_error_code` / `stream_error_message` 或其他诊断字段。
 - 删除渠道后的名称解析先查 `channels`（含软删）与日聚合快照，最后才回查旧日志 `other.channel_name`，不再写入对它无影响。
 
 ### 4.2 已知限制
@@ -298,7 +298,7 @@
 - 局部修改：普通文字不区分大小写且特殊字符按字面匹配、正则与分组引用、按顺序执行（后一项作用于前一项的结果）、删除后空白合并、未命中时原文不变、结果为空时用兜底文案、长度放大被截止、先去请求 ID 再编辑（实时、用户日志、流式帧）、改状态码、用户日志与流式终止帧同样生效；校验：无查找项、空查找、超长、超过 20 项、正则编译失败、正则匹配空字符串、引用不存在的分组（`$5`、`$1x`、`${2}`），错误指明规则与项（预览与保存接口）；`PresentLocalRelayAbort` 内部 panic 时返回原始状态码与文案（此前返回零值，会变成 HTTP 200）。
 - 改写结果：message/type/code/param/metadata/状态码在 OpenAI、Claude 两种格式下的输出；请求 ID 追加。
 - 流式：上游错误帧在开启时不再逐字节转发；转流式错误帧不含上游原始片段。
-- 用户日志：错误类 content 改写；管理员/root/员工仅在明确命中规则时得到相同 content，仅全局兜底仍保留原文，且其原始 `other` 诊断字段不变；消费日志 content 不改写，`stream_status` 的 `end_error`/`errors` 按规则改写；总开关关闭时不查用户语言。流式失败错误日志（新行带 `error_code`、旧行只有 `stream_result`）与终止帧同一判定：上游 / 我方超时（504）、用户断开与自带错误类型的行不算；规则改写状态码时普通用户的 `status_code` 随之改写（流式失败行除外），管理员/员工原始状态码不变；改写后其余 `other` 值（含 > 2^53 的整数）保持原始 JSON，员工视图去渠道名同样。结算端：零收费失败的错误日志 `error_code`、已扣费失败的消费日志 content 只含我方文本且上游原文在 `admin_info.stream_error`（`service` `TestStreamFailureMessagesReachSettlementLogs`）。
+- 用户日志：错误类 content 改写；管理员/root/员工仅在明确命中规则时额外得到 `replaced_content`，`content` 保留原样提示，列表显示原样 `content`，详情同时展示原样与用户视角提示，仅全局兜底不生成替换提示，且其原始 `other` 诊断字段不变；消费日志 content 不改写，`stream_status` 的 `end_error`/`errors` 按规则改写；总开关关闭时不查用户语言。流式失败错误日志（新行带 `error_code`、旧行只有 `stream_result`）与终止帧同一判定：上游 / 我方超时（504）、用户断开与自带错误类型的行不算；规则改写状态码时普通用户的 `status_code` 随之改写（流式失败行除外），管理员/员工原始状态码不变；改写后其余 `other` 值（含 > 2^53 的整数）保持原始 JSON，员工视图去渠道名同样。结算端：零收费失败的错误日志 `error_code`、已扣费失败的消费日志 content 只含我方文本且上游原文在 `admin_info.stream_error`（`service` `TestStreamFailureMessagesReachSettlementLogs`）。
 - 终止帧与日志同一输入（`service` `relay_error_stream_match_test.go`、`model` `log_error_display_stream_match_test.go`）：各帧形状的错误码/文案提取（`code:null` 视为无错误码、Responses 顶层 `code` 与 `response.error`）；记录的文案已掩码；我方超时后不原样转发上游帧；按上游帧错误码写的规则、`keep` + `upstream_stream_error`、局部修改在实时帧与用户日志（列表与自助导出）结果相同；记录的输入只在 `admin_info`，关闭功能时也不出现在用户视图；帧没有错误码时记 `upstream_stream_error`；截止时间晚于终止帧触发时以帧的判定为准；旧行回退到标记 + content；`storedStreamTerminalInput` 各分支。已扣费失败：我方超时写超时提示，上游失败写通用提示。
 - 管理员导出：旧同步导出与导出中心 `content` 列追加 `admin_info.stream_error`，自助导出不含（`controller` `TestExportLogs_StreamErrorOnlyInAdminExport`、`model` `TestAdminLogExportContent`）。
 - 正则复杂度预算：恰好等于预算通过、多 1 条指令拒绝；两项各自不超但合计超出时指明第二项；预算按规则计；普通文字查找不计入且为线性（20 项 `a…ab` 在 4000 个 a 上 < 20ms）；普通文字替换与 `(?i)` 转义正则逐字节一致（含开尔文符号、长 s、希腊 sigma、非法 UTF-8 字节的随机对比）；常见写法通过；预算内最坏规则在 1MB 错误上 < 250ms（文本截断生效）；第 4000 字之后、16 KB 以内的关键词照样命中，局部修改结果为截断后的文本且不含被切开的最后一段（半个密钥、半个请求 ID）；16 KB 之外 `keep` 与未命中发出规则看过的部分（`TestRelayErrorDisplay_TextPastTheMatchBoundIsNotSent`）；100 条 × 20 个最坏关键词在 16 KB 上 < 250ms（`TestRelayErrorDisplay_KeywordScanIsBounded`）；流式终止帧文案先掩码后截断（`TestStreamTerminalRelayErrorInputMasksBeforeCapping`），截过的输入记入日志并在用户视图同样只给出截断后的文案；保存与预览返回 `setting.relay_error_edit_too_complex`。

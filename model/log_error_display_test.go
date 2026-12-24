@@ -295,8 +295,10 @@ func TestPrivilegedLogViews_MaskOnlyMatchedErrorRules(t *testing.T) {
 		"Stream busy (request id: rid-sm)",
 		"billing",
 	}
+	originals := []string{logs[0].Content, logs[1].Content, logs[2].Content, logs[3].Content, logs[4].Content, logs[5].Content}
+	wantReplaced := map[int]string{0: want[0], 1: want[1], 4: want[4]}
 	for _, index := range []int{0, 1, 4} {
-		assert.Equal(t, want[index], MaskErrorLogContentForUser(logs[index], "en"), "the privileged view must equal the corresponding user content")
+		assert.Equal(t, want[index], MaskErrorLogContentForUser(logs[index], "en"), "the user view still receives the replacement")
 	}
 
 	formatters := []struct {
@@ -318,7 +320,8 @@ func TestPrivilegedLogViews_MaskOnlyMatchedErrorRules(t *testing.T) {
 			}
 			formatter.format(cloned)
 			for i, log := range cloned {
-				assert.Equal(t, want[i], log.Content)
+				assert.Equal(t, originals[i], log.Content, "privileged views keep the original content")
+				assert.Equal(t, wantReplaced[i], log.ReplacedContent, "replacement is attached only for explicit replace/edit matches")
 				assert.Equal(t, originalOther[i], log.Other, "content presentation must not mask the original diagnostic metadata")
 			}
 		})
@@ -365,6 +368,8 @@ func TestPrivilegedLogViews_TruncatedKeepStaysOriginal(t *testing.T) {
 		"Hidden (request id: rid-replace)",
 		"Stream busy (request id: rid-stream-replace)",
 	}
+	originals := []string{longKeepContent, streamKeepContent, logs[2].Content, logs[3].Content}
+	wantReplaced := map[int]string{2: want[2], 3: want[3]}
 	originalOther := []string{longKeepOther, streamKeepOther, logs[2].Other, streamReplaceOther}
 	for _, formatter := range []struct {
 		name   string
@@ -382,7 +387,8 @@ func TestPrivilegedLogViews_TruncatedKeepStaysOriginal(t *testing.T) {
 			}
 			formatter.format(cloned)
 			for i, log := range cloned {
-				assert.Equal(t, want[i], log.Content)
+				assert.Equal(t, originals[i], log.Content)
+				assert.Equal(t, wantReplaced[i], log.ReplacedContent)
 				assert.Equal(t, originalOther[i], log.Other)
 			}
 		})
@@ -403,6 +409,7 @@ func TestPrivilegedLogViews_DisabledSkipsLanguageLookup(t *testing.T) {
 		log := &Log{Type: LogTypeError, UserId: 1, Content: "original"}
 		format([]*Log{log})
 		assert.Equal(t, "original", log.Content)
+		assert.Empty(t, log.ReplacedContent)
 	}
 }
 
@@ -431,11 +438,65 @@ func TestPrivilegedLogViews_EditFallbackUsesOwnerLanguageOncePerUser(t *testing.
 
 	english := i18n.Translate(i18n.LangEn, i18n.MsgRelayErrorDefaultMessage)
 	chinese := i18n.Translate(i18n.LangZhCN, i18n.MsgRelayErrorDefaultMessage)
-	assert.Equal(t, english+" (request id: rid-en)", logs[0].Content)
-	assert.Equal(t, chinese+" (request id: rid-zh-1)", logs[1].Content)
-	assert.Equal(t, chinese+" (request id: rid-zh-2)", logs[2].Content)
+	assert.Equal(t, "secret (request id: rid-en)", logs[0].Content)
+	assert.Equal(t, english+" (request id: rid-en)", logs[0].ReplacedContent)
+	assert.Equal(t, "secret (request id: rid-zh-1)", logs[1].Content)
+	assert.Equal(t, chinese+" (request id: rid-zh-1)", logs[1].ReplacedContent)
+	assert.Equal(t, "secret (request id: rid-zh-2)", logs[2].Content)
+	assert.Equal(t, chinese+" (request id: rid-zh-2)", logs[2].ReplacedContent)
 	assert.Equal(t, "unmatched (request id: rid-unmatched)", logs[3].Content)
+	assert.Empty(t, logs[3].ReplacedContent)
 	assert.Equal(t, 1, lookups[1])
 	assert.Equal(t, 1, lookups[2])
 	assert.Zero(t, lookups[3], "an unmatched rule does not need the owner's language")
+}
+
+func TestLogViews_RedactNetworkErrorsAndPreserveRuleOrder(t *testing.T) {
+	withLiveRelayErrorDisplay(t, operation_setting.RelayErrorDisplaySetting{
+		Enabled: true,
+		Rules:   `[{"source":"any","keywords":["i/o timeout"],"action":"replace","message":"Upstream timed out"}]`,
+	})
+	previousLang := userLogLanguage
+	userLogLanguage = func(int) string { return i18n.LangEn }
+	t.Cleanup(func() { userLogLanguage = previousLang })
+	rawNetworkErr := `dial tcp 10.0.0.5:8080: i/o timeout (request id: rid-1)`
+	unmatchedNetworkErr := `dial tcp 10.0.0.5:8080: connection refused (request id: rid-2)`
+
+	employeeLogs := []*Log{
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-2", Content: unmatchedNetworkErr, Other: `{"stream_status":{"end_error":"dial tcp 10.0.0.5:8080: connection refused"}}`},
+	}
+	formatEmployeeLogs(employeeLogs)
+	assert.Equal(t, common.NetworkErrorMessage, employeeLogs[0].Content)
+	assert.Empty(t, employeeLogs[0].ReplacedContent)
+	assert.NotContains(t, employeeLogs[0].Other, "10.0.0.5")
+	assert.Contains(t, employeeLogs[0].Other, common.NetworkErrorMessage)
+
+	adminLogs := []*Log{
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-1", Content: rawNetworkErr, Other: `{"error_type":"upstream_error"}`},
+	}
+	FormatAdminLogs(adminLogs)
+	assert.Equal(t, common.NetworkErrorMessage, adminLogs[0].Content, "the original remains publicly redacted")
+	assert.Equal(t, "Upstream timed out (request id: rid-1)", adminLogs[0].ReplacedContent)
+
+	userLogs := []*Log{
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-1", Content: rawNetworkErr, Other: `{"error_type":"upstream_error"}`},
+		{Type: LogTypeError, UserId: 1, RequestId: "rid-2", Content: unmatchedNetworkErr, Other: `{"error_type":"upstream_error","stream_status":{"end_error":"dial tcp 10.0.0.5:8080: connection refused"}}`},
+	}
+	formatUserLogs(userLogs, 0)
+	assert.Equal(t, "Upstream timed out (request id: rid-1)", userLogs[0].Content, "rule matching must run before network redaction")
+	assert.Equal(t, common.NetworkErrorMessage, userLogs[1].Content, "unmatched network error must still be redacted")
+	assert.NotContains(t, userLogs[1].Other, "10.0.0.5")
+}
+
+func TestPrivilegedLogViews_ReplacedContentJSONOmitsEmpty(t *testing.T) {
+	plain := &Log{Type: LogTypeError, Content: "original"}
+	raw, err := common.Marshal(plain)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "replaced_content")
+
+	replaced := &Log{Type: LogTypeError, Content: "original", ReplacedContent: "用户提示"}
+	raw, err = common.Marshal(replaced)
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), `"content":"original"`)
+	assert.Contains(t, string(raw), `"replaced_content":"用户提示"`)
 }

@@ -3,6 +3,7 @@ package controller
 import (
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -174,7 +175,62 @@ func GetLogByKey(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgTokenInvalid)
 		return
 	}
-	logs, err := model.GetLogByTokenIdWithContext(c.Request.Context(), tokenId)
+	rawRequestID := c.Query("request_id")
+	rawRequestIDs := c.Query("request_ids")
+	hasRequestIDParam := rawRequestID != "" || rawRequestIDs != ""
+
+	var logs []*model.Log
+	var err error
+	if hasRequestIDParam {
+		seen := make(map[string]struct{})
+		requestIDs := make([]string, 0, 8)
+		appendID := func(raw string) bool {
+			id := strings.TrimSpace(raw)
+			if id == "" {
+				return true
+			}
+			if len(id) > model.MaxTokenLogRequestIDLength {
+				common.ApiError(c, common.NewMessage("request_id is too long"))
+				return false
+			}
+			if _, exists := seen[id]; exists {
+				return true
+			}
+			if len(requestIDs) >= model.MaxTokenLogRequestIDs {
+				common.ApiError(c, common.NewMessage("too many request_ids"))
+				return false
+			}
+			seen[id] = struct{}{}
+			requestIDs = append(requestIDs, id)
+			return true
+		}
+		if !appendID(rawRequestID) {
+			return
+		}
+		if rawRequestIDs != "" {
+			for part := range strings.SplitSeq(rawRequestIDs, ",") {
+				if !appendID(part) {
+					return
+				}
+			}
+		}
+		if len(requestIDs) == 0 {
+			common.ApiError(c, common.NewMessage("invalid request_id"))
+			return
+		}
+		logType := model.LogTypeUnknown
+		if rawType := strings.TrimSpace(c.Query("type")); rawType != "" {
+			parsed, parseErr := strconv.Atoi(rawType)
+			if parseErr != nil {
+				common.ApiError(c, common.NewMessage("invalid log type"))
+				return
+			}
+			logType = parsed
+		}
+		logs, err = model.GetLogByTokenIdAndRequestIdsWithContext(c.Request.Context(), tokenId, requestIDs, logType)
+	} else {
+		logs, err = model.GetLogByTokenIdWithContext(c.Request.Context(), tokenId)
+	}
 	if err != nil {
 		logger.LogError(c, "log query failed: "+err.Error())
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)

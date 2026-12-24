@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,6 +66,7 @@ type Log struct {
 	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type;index:idx_log_export_user_time,priority:2;index:idx_cleanup_created_id,priority:2"`
 	Type              int    `json:"type" gorm:"index:idx_created_at_type;index:idx_cleanup_created_id,priority:1"`
 	Content           string `json:"content"`
+	ReplacedContent   string `json:"replaced_content,omitempty" gorm:"-"`
 	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
 	TokenName         string `json:"token_name" gorm:"index;default:''"`
 	ModelName         string `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
@@ -145,10 +147,11 @@ func formatUserLogs(logs []*Log, startIdx int) {
 			streamInput = storedStreamTerminalInput(logs[i])
 			group = storedRelayErrorGroup(logs[i])
 		}
-		logs[i].formatForViewer(logOtherVisibilityUser)
+		logs[i].Other = formatLogOtherJSON(logs[i].Other, logOtherVisibilityUser)
 		if masking {
 			maskProjectedLogForUser(logs[i], streamInput, group, langOf)
 		}
+		logs[i].redactPublicErrors()
 	}
 	assignDisplayLogIds(logs, startIdx)
 }
@@ -178,7 +181,7 @@ func maskProjectedLogForUser(log *Log, streamInput *operation_setting.RelayError
 // FormatAdminLogs removes root-only diagnostics while retaining operational
 // admin_info. Root callers must not pass their results through this formatter.
 func FormatAdminLogs(logs []*Log) {
-	maskMatchedErrorLogContents(logs)
+	attachMatchedErrorReplacements(logs)
 	for i := range logs {
 		logs[i].formatForViewer(logOtherVisibilityAdmin)
 	}
@@ -187,17 +190,22 @@ func FormatAdminLogs(logs []*Log) {
 // FormatRootLogs normalizes legacy metadata into the current scoped shape
 // without removing root-only diagnostics.
 func FormatRootLogs(logs []*Log) {
-	maskMatchedErrorLogContents(logs)
+	attachMatchedErrorReplacements(logs)
 	for i := range logs {
 		logs[i].formatForViewer(logOtherVisibilityRoot)
 	}
 }
 
 func (log *Log) formatForViewer(visibility logOtherVisibility) {
+	log.Other = formatLogOtherJSON(log.Other, visibility)
+	log.redactPublicErrors()
+}
+
+func (log *Log) redactPublicErrors() {
 	if log.Type == LogTypeError || log.Type == LogTypeRefund {
 		log.Content = common.PublicErrorText(log.Content)
 	}
-	log.Other = common.PublicErrorFieldsJSON(formatLogOtherJSON(log.Other, visibility))
+	log.Other = common.PublicErrorFieldsJSON(log.Other)
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
@@ -217,6 +225,56 @@ func GetLogByTokenIdWithContext(ctx context.Context, tokenId int) (logs []*Log, 
 	err = LOG_DB.WithContext(ctx).Model(&Log{}).Where("token_id = ?", tokenId).Order(order).Limit(common.MaxRecentItems).Find(&logs).Error
 	formatUserLogs(logs, 0)
 	return logs, err
+}
+
+const (
+	MaxTokenLogRequestIDs      = 50
+	MaxTokenLogRequestIDLength = 64
+)
+
+// tokenLogsByRequestIDsQuery intentionally omits DB-side ORDER BY so PostgreSQL
+// uses idx_logs_request_id (~2ms) instead of reverse-scanning idx_created_at_type (~40s).
+func tokenLogsByRequestIDsQuery(db *gorm.DB, tokenId int, requestIDs []string, logType int) *gorm.DB {
+	tx := db.Model(&Log{}).Where("request_id IN ? AND token_id = ?", requestIDs, tokenId)
+	if logType != LogTypeUnknown {
+		tx = tx.Where("type = ?", logType)
+	}
+	return tx.Limit(len(requestIDs) * 4)
+}
+
+func GetLogByTokenIdAndRequestIdsWithContext(ctx context.Context, tokenId int, requestIDs []string, logType int) ([]*Log, error) {
+	if len(requestIDs) == 0 {
+		return []*Log{}, nil
+	}
+	ctx, cancel := logQueryContext(ctx)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var logs []*Log
+	if err := tokenLogsByRequestIDsQuery(LOG_DB.WithContext(ctx), tokenId, requestIDs, logType).Find(&logs).Error; err != nil {
+		return nil, err
+	}
+	slices.SortFunc(logs, func(a, b *Log) int {
+		if a.CreatedAt != b.CreatedAt {
+			if a.CreatedAt > b.CreatedAt {
+				return -1
+			}
+			return 1
+		}
+		if a.Id > b.Id {
+			return -1
+		}
+		if a.Id < b.Id {
+			return 1
+		}
+		return 0
+	})
+	formatUserLogs(logs, 0)
+	if logs == nil {
+		return []*Log{}, nil
+	}
+	return logs, nil
 }
 
 // logTraceMaxDuplicates bounds how many rows sharing one request ID are read.
@@ -940,8 +998,8 @@ func applyEmployeeCustomerLogFilters(tx *gorm.DB, filter EmployeeCustomerLogFilt
 // customer logs removes: the channel name (error logs written before it left
 // other still carry it) and the root-only and audit scopes. admin_info stays:
 // the employee log page shows the admin fields (retry chain, channel affinity,
-// multi-key index). A matched rule changes only the displayed content, not these
-// diagnostic fields.
+// multi-key index). A matched rule adds the user-facing replacement content, not
+// these diagnostic fields.
 var employeeHiddenLogOtherKeys = []string{"channel_name", logOtherRootInfoKey, logOtherAuditInfoKey}
 
 // employeeHiddenAdminInfoKeys are admin_info keys the employee view removes
@@ -958,7 +1016,7 @@ var employeeHiddenLogOtherMarkers = append(append([]string{}, employeeHiddenLogO
 // 平台成本字段（timeout_absorbed）与渠道名称（channel_name）。
 // 其余 other 值保持原始 JSON；无须去掉任何键时 other 原样返回，无法解析且含这些键时返回 {}。
 func formatEmployeeLogs(logs []*Log) {
-	maskMatchedErrorLogContents(logs)
+	attachMatchedErrorReplacements(logs)
 	for i := range logs {
 		logs[i].ChannelName = ""
 		hidden := false
@@ -969,11 +1027,13 @@ func formatEmployeeLogs(logs []*Log) {
 			}
 		}
 		if !hidden {
+			logs[i].redactPublicErrors()
 			continue
 		}
 		fields := parseLogOtherFields(logs[i].Other)
 		if fields == nil {
 			logs[i].Other = "{}"
+			logs[i].redactPublicErrors()
 			continue
 		}
 		changed := false
@@ -1001,6 +1061,7 @@ func formatEmployeeLogs(logs []*Log) {
 		if changed {
 			logs[i].Other = fields.encode()
 		}
+		logs[i].redactPublicErrors()
 	}
 }
 
@@ -1424,17 +1485,22 @@ func explicitRelayErrorReplacement(decision operation_setting.RelayErrorDecision
 	return decision.Replace && decision.RuleIndex >= 0 && !decision.Truncated
 }
 
-// maskMatchedErrorLogContents shows the user-facing content when a replace
-// or edit rule matches. A keep, including the over-long safety cap, a miss,
-// and the upstream fallback leave the stored content. Diagnostic metadata
-// stays unchanged.
-func maskMatchedErrorLogContents(logs []*Log) {
+// attachMatchedErrorReplacements fills ReplacedContent with the user-facing
+// content when a replace or edit rule matches. Content keeps the stored
+// original for privileged views. A keep, including the over-long safety cap, a
+// miss, and the upstream fallback leave ReplacedContent empty. Diagnostic
+// metadata stays unchanged.
+func attachMatchedErrorReplacements(logs []*Log) {
 	if !operation_setting.RelayErrorDisplayEnabled() {
 		return
 	}
 	languages := make(map[int]string)
 	for _, log := range logs {
-		if log == nil || log.Type != LogTypeError {
+		if log == nil {
+			continue
+		}
+		log.ReplacedContent = ""
+		if log.Type != LogTypeError {
 			continue
 		}
 		in, _ := relayErrorLogInput(log, parseLogOtherFields(log.Other), storedStreamTerminalInput(log), storedRelayErrorGroup(log), "")
@@ -1452,10 +1518,11 @@ func maskMatchedErrorLogContents(logs []*Log) {
 		if !explicitRelayErrorReplacement(decision) {
 			continue
 		}
-		log.Content = decision.Message
+		replacement := decision.Message
 		if log.RequestId != "" {
-			log.Content = common.MessageWithRequestId(decision.Message, log.RequestId)
+			replacement = common.MessageWithRequestId(decision.Message, log.RequestId)
 		}
+		log.ReplacedContent = common.PublicErrorText(replacement)
 	}
 }
 

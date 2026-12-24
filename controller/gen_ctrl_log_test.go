@@ -72,7 +72,7 @@ func TestGetLogsStat_And_SelfStat(t *testing.T) {
 	assert.True(t, resp.Success)
 
 	ctx2, rec2 := newCtx(t, "GET", "/api/log/self/stat", nil)
-	ctx2.Set("username", uniq("nouser"))
+	asUser(ctx2, nextTestID())
 	GetLogsSelfStat(ctx2)
 	resp2 := decodeResp(t, rec2)
 	assert.True(t, resp2.Success)

@@ -102,15 +102,26 @@ func TestBranchAuditLogViews_RuleMatchShowsUserContentToAdminAndEmployee(t *test
 	GetAllLogs(adminCtx)
 	adminPage := branchAuditDecodeLogPage(t, decodeResp(t, adminRec))
 	require.Len(t, adminPage.Items, 1)
-	assert.Equal(t, want, adminPage.Items[0].Content)
+	assert.Equal(t, original, adminPage.Items[0].Content)
+	assert.Equal(t, want, adminPage.Items[0].ReplacedContent)
+	assert.Contains(t, adminRec.Body.String(), `"replaced_content":`)
 	assert.Contains(t, adminPage.Items[0].Other, `"error_code":"bad_response_status_code"`)
+
+	rootCtx, rootRec := newCtx(t, "GET", "/api/log/?p=1&page_size=10&request_id="+rid, nil)
+	asRoot(rootCtx, nextTestID())
+	GetAllLogs(rootCtx)
+	rootPage := branchAuditDecodeLogPage(t, decodeResp(t, rootRec))
+	require.Len(t, rootPage.Items, 1)
+	assert.Equal(t, original, rootPage.Items[0].Content)
+	assert.Equal(t, want, rootPage.Items[0].ReplacedContent)
 
 	employeeCtx, employeeRec := newCtx(t, "GET", "/api/log/employee?p=1&page_size=10&request_id="+rid, nil)
 	asUser(employeeCtx, employee.Id)
 	GetEmployeeCustomerLogs(employeeCtx)
 	employeePage := branchAuditDecodeLogPage(t, decodeResp(t, employeeRec))
 	require.Len(t, employeePage.Items, 1)
-	assert.Equal(t, want, employeePage.Items[0].Content)
+	assert.Equal(t, original, employeePage.Items[0].Content)
+	assert.Equal(t, want, employeePage.Items[0].ReplacedContent)
 	assert.Contains(t, employeePage.Items[0].Other, `"error_code":"bad_response_status_code"`)
 
 	userCtx, userRec := newCtx(t, "GET", "/api/log/self?p=1&page_size=10&request_id="+rid, nil)
@@ -119,6 +130,8 @@ func TestBranchAuditLogViews_RuleMatchShowsUserContentToAdminAndEmployee(t *test
 	userPage := branchAuditDecodeLogPage(t, decodeResp(t, userRec))
 	require.Len(t, userPage.Items, 1)
 	assert.Equal(t, want, userPage.Items[0].Content)
+	assert.Empty(t, userPage.Items[0].ReplacedContent)
+	assert.NotContains(t, userRec.Body.String(), "replaced_content")
 }
 
 func branchAuditExportRows(t *testing.T, body []byte) [][]string {

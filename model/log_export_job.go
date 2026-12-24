@@ -822,6 +822,7 @@ func writeLogExport(ctx context.Context, job *LogExportJob) (retErr error) {
 				l.Content = MaskErrorLogContentForUser(l, job.Lang)
 				l.Other = formatLogOtherJSON(l.Other, logOtherVisibilityUser)
 			}
+			l.redactPublicErrors()
 			// 行级条件在这里判定。other 的解析缓存按行归属失效（见 rowCtx.otherMap），
 			// 所以先判定、后渲染只会解析一次。
 			if rowFilter && !job.Filters.matchesRow(l, rctx) {

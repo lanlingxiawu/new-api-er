@@ -747,6 +747,7 @@ func TestAdminAssignCustomerToEmployee_InvalidId(t *testing.T) {
 }
 
 func TestAdminAssignCustomerToEmployee_EmployeeNotFound(t *testing.T) {
+	requireDB(t)
 	ctx, rec := newCtx(t, http.MethodPost, "/api/admin/employee/999999991/assign-customer",
 		gin.H{"user_id": 5})
 	setTestRouteParam(ctx, "id", "999999991")
