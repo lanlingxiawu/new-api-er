@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
@@ -103,6 +104,13 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return true
 	}
 	failResponsesStream := func(err error) bool {
+		if operation_setting.StreamUsageRecoveryEnabled() {
+			if cur := state.Usage(); (cur == nil || cur.TotalTokens == 0) && state.UsageText() != "" {
+				if est := service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens()); est != nil && est.TotalTokens > 0 {
+					state.SetUsage(est)
+				}
+			}
+		}
 		failureResults, handled := service.FailResponsesStream(c, state, err)
 		if !handled {
 			return false

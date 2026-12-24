@@ -273,13 +273,13 @@ type RelayInfo struct {
 	StreamValidationPolicy       StreamValidationPolicy
 	StreamProcessingOwner        StreamProcessingOwner
 	// Responses WS settles before its terminal write. Only logging is postponed.
-	DeferStreamLog                 func(func()) `json:"-"`
+	DeferStreamLog func(func()) `json:"-"`
 	// FinishReply flushes or stops an active request-plugin reply check before
 	// stream settlement snapshots delivery state.
 	FinishReply func() `json:"-"`
 	// OnReplyDelivered receives SSE bytes actually released and flushed by
 	// replyWriter when a dedicated handler (strictClaudeStream) tracks delivery.
-	OnReplyDelivered func([]byte) `json:"-"`
+	OnReplyDelivered               func([]byte) `json:"-"`
 	claudeValidationPolicy         StreamValidationPolicy
 	streamPolicyFrozen             bool
 	conversionDiagnosticKeys       map[conversionDiagnosticKey]struct{}
@@ -534,8 +534,11 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeGemini:         true,
 	constant.ChannelCloudflare:         true,
 	constant.ChannelTypeAzure:          true,
+	constant.ChannelTypeCustom:         true,
 	constant.ChannelTypeVolcEngine:     true,
 	constant.ChannelTypeOllama:         true,
+	constant.ChannelTypeMistral:        true,
+	constant.ChannelTypeXinference:     true,
 	constant.ChannelTypeXai:            true,
 	constant.ChannelTypeDeepSeek:       true,
 	constant.ChannelTypeBaiduV2:        true,
@@ -543,6 +546,7 @@ var streamSupportedChannels = map[int]bool{
 	constant.ChannelTypeAli:            true,
 	constant.ChannelTypeSubmodel:       true,
 	constant.ChannelTypeCodex:          true,
+	constant.ChannelTypeThirdPartySD2:  true,
 	constant.ChannelTypeMoonshot:       true,
 	constant.ChannelTypeMiniMax:        true,
 	constant.ChannelTypeSiliconFlow:    true,

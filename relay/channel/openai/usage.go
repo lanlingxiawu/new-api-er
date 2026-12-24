@@ -43,11 +43,65 @@ func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, res
 		}
 	case constant.ChannelTypeOpenAI:
 		if usage.PromptTokensDetails.CachedTokens == 0 {
-			if cachedTokens, ok := extractLlamaCachedTokensFromBody(responseBody); ok {
-				usage.PromptTokensDetails.CachedTokens = cachedTokens
-			}
+			applyCompatibleCachedTokenAliases(usage, responseBody, true)
+		}
+	case constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API,
+		constant.ChannelTypeCustom, constant.ChannelTypeAdvancedCustom,
+		constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
+		if usage.PromptTokensDetails.CachedTokens == 0 {
+			applyCompatibleCachedTokenAliases(usage, responseBody, false)
 		}
 	}
+}
+
+// applyCompatibleCachedTokenAliases fills prompt_tokens_details.cached_tokens.
+// A present standard field wins, including an explicit 0. The struct field is
+// not a pointer, so 0 and absence look the same there; the raw body decides.
+// Aliases are used only when that field is absent.
+func applyCompatibleCachedTokenAliases(usage *dto.Usage, responseBody []byte, includeLlama bool) {
+	if cachedTokens, present := standardPromptCachedTokens(responseBody); present {
+		usage.PromptTokensDetails.CachedTokens = cachedTokens
+		return
+	}
+	if includeLlama {
+		if cachedTokens, ok := extractLlamaCachedTokensFromBody(responseBody); ok {
+			usage.PromptTokensDetails.CachedTokens = cachedTokens
+			return
+		}
+	}
+	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens > 0 {
+		usage.PromptTokensDetails.CachedTokens = usage.InputTokensDetails.CachedTokens
+		return
+	}
+	if cachedTokens, ok := extractCachedTokensFromBody(responseBody); ok {
+		usage.PromptTokensDetails.CachedTokens = cachedTokens
+		return
+	}
+	if usage.PromptCacheHitTokens > 0 {
+		usage.PromptTokensDetails.CachedTokens = usage.PromptCacheHitTokens
+	}
+}
+
+// standardPromptCachedTokens reports usage.prompt_tokens_details.cached_tokens
+// when the JSON field is present, including an explicit 0.
+func standardPromptCachedTokens(body []byte) (int, bool) {
+	if len(body) == 0 {
+		return 0, false
+	}
+	var payload struct {
+		Usage struct {
+			PromptTokensDetails struct {
+				CachedTokens *int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+		} `json:"usage"`
+	}
+	if err := common.Unmarshal(body, &payload); err != nil {
+		return 0, false
+	}
+	if payload.Usage.PromptTokensDetails.CachedTokens == nil {
+		return 0, false
+	}
+	return *payload.Usage.PromptTokensDetails.CachedTokens, true
 }
 
 func extractCachedTokensFromBody(body []byte) (int, bool) {

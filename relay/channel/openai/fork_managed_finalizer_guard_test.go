@@ -87,12 +87,16 @@ func TestForkManagedOpenAIFinalizerRejectsUnfinishedTool(t *testing.T) {
 				info, usage, events := forkManagedFinalizerOpenAI(t, path.upstream, path.client, path.start+fault.tail)
 				require.Equal(t, fault.failed, info.StreamResult.Failed)
 				require.Equal(t, !fault.failed, info.StreamSession.ProtocolComplete())
-				doneTools, errors, success := 0, 0, 0
+				doneTools, errors, errorEvents, failedEvents, success := 0, 0, 0, 0, 0
 				for _, event := range events {
 					if relaycommon.IsStreamErrorEvent("", []byte(event.Raw)) {
 						errors++
 					}
 					switch event.Get("type").String() {
+					case "error":
+						errorEvents++
+					case "response.failed":
+						failedEvents++
 					case "response.function_call_arguments.done":
 						doneTools++
 					case "response.output_item.done":
@@ -109,7 +113,13 @@ func TestForkManagedOpenAIFinalizerRejectsUnfinishedTool(t *testing.T) {
 					}
 				}
 				if fault.failed {
-					require.Equal(t, 1, errors)
+					if path.upstream != path.client && path.client == types.RelayFormatOpenAIResponses {
+						require.Equal(t, 1, errorEvents)
+						require.Equal(t, 1, failedEvents)
+						require.Equal(t, 2, errors)
+					} else {
+						require.Equal(t, 1, errors)
+					}
 					require.Zero(t, success, "must not synthesize a successful terminal")
 					require.Zero(t, doneTools, "unfinished tools must not gain a successful closure")
 					require.False(t, info.StreamResult.EffectiveContent, "partial tools alone cannot become effective delivery")

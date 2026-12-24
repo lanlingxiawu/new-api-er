@@ -136,6 +136,12 @@ func (s *ChatToResponsesStreamState) SetStreamUsage(usage *dto.Usage) {
 	}
 }
 
+func (s *ChatToResponsesStreamState) ClearStreamUsage() {
+	if s != nil {
+		s.Usage = nil
+	}
+}
+
 func (s *ChatToResponsesStreamState) StartHostedTool(start HostedToolStreamStart) ([]ChatToResponsesStreamEvent, error) {
 	if s == nil {
 		return nil, fmt.Errorf("Chat-to-Responses stream state is required")

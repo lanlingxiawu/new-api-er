@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 )
@@ -112,7 +113,21 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		}
 		return true
 	}
-	failResponsesStream := func(err error) bool {
+	failResponsesStream := func(err error, failedUsage *dto.Usage) bool {
+		if operation_setting.StreamUsageRecoveryEnabled() {
+			if failedUsage != nil && failedUsage.TotalTokens > 0 {
+				conversionUsage := *failedUsage
+				conversionUsage.PromptTokensDetails = failedUsage.PromptTokensDetails.Clone()
+				if failedUsage.InputTokensDetails != nil {
+					details := failedUsage.InputTokensDetails.Clone()
+					conversionUsage.InputTokensDetails = &details
+				}
+				conversionUsage.BillingUsage = dto.CloneBillingUsage(failedUsage.BillingUsage)
+				state.SetUsage(&conversionUsage)
+			} else {
+				state.ClearUsage()
+			}
+		}
 		failureResults, handled := service.FailResponsesStream(c, state, err)
 		if !handled {
 			return false
@@ -132,7 +147,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	sendChunk := func(chunk *dto.GeminiChatResponse) bool {
 		results, err := service.ConvertStreamResponseChunk(c, info, state, chunk)
 		if err != nil {
-			if failResponsesStream(err) {
+			if failResponsesStream(err, nil) {
 				return false
 			}
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
@@ -156,7 +171,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		return sendChunk(geminiResponse)
 	})
 	if streamAPIError != nil {
-		if failResponsesStream(streamAPIError) && streamErr == nil {
+		if failResponsesStream(streamAPIError, usage) && streamErr == nil {
 			return usage, nil
 		}
 		return usage, streamAPIError
@@ -165,7 +180,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	// 此处只对未受管的旧路径按 StreamStatus 补发失败事件，避免受管正常结束被误判为异常。
 	if !info.StreamSession.Active() && info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
 		if info.StreamStatus.EndReason != relaycommon.StreamEndReasonClientGone {
-			failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
+			failResponsesStream(fmt.Errorf("gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()), usage)
 		}
 		return usage, nil
 	}
@@ -207,7 +222,7 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	}
 	finalResults, err := service.FinalizeStreamResponse(c, info, state)
 	if err != nil {
-		if failResponsesStream(err) {
+		if failResponsesStream(err, nil) {
 			return usage, streamErr
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)

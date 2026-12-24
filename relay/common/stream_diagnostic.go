@@ -6,15 +6,18 @@ import "net/http"
 // ReceivedResponse includes metadata; output estimates are not provider usage or
 // proof of client consumption. Effective requires a complete write and flush.
 type StreamDeliveryEvidence struct {
-	Accepted                    bool  `json:"accepted"`
-	ReceivedResponse            bool  `json:"received_response"`
-	ProtocolComplete            bool  `json:"protocol_complete"`
-	Effective                   bool  `json:"effective"`
-	ErrorDelivered              bool  `json:"error_delivered"`
-	ReceivedOutputEstimate      int   `json:"received_output_estimate"`
-	DeliveredOutputEstimate     int   `json:"delivered_output_estimate"`
-	ReceivedAudioOutputEstimate int   `json:"received_audio_output_estimate"`
-	DeliveredMediaBytes         int64 `json:"delivered_media_bytes"`
+	Accepted                         bool  `json:"accepted"`
+	ReceivedResponse                 bool  `json:"received_response"`
+	ProtocolComplete                 bool  `json:"protocol_complete"`
+	Effective                        bool  `json:"effective"`
+	ErrorDelivered                   bool  `json:"error_delivered"`
+	ReceivedOutputEstimate           int   `json:"received_output_estimate"`
+	DeliveredOutputEstimate          int   `json:"delivered_output_estimate"`
+	ReceivedAudioOutputEstimate      int   `json:"received_audio_output_estimate"`
+	DeliveredMediaBytes              int64 `json:"delivered_media_bytes"`
+	PostDisconnectDrained            bool  `json:"post_disconnect_drained,omitempty"`
+	PostDisconnectDrainCapturedUsage bool  `json:"post_disconnect_drain_captured_usage,omitempty"`
+	PostDisconnectDrainDurationMs    int64 `json:"post_disconnect_drain_duration_ms,omitempty"`
 }
 
 // DeliveryEvidence detaches the final receive/delivery observations for private
@@ -25,6 +28,9 @@ func (s StreamSnapshot) DeliveryEvidence() *StreamDeliveryEvidence {
 		ProtocolComplete: s.Complete, Effective: s.Effective, ErrorDelivered: s.ErrorDelivered,
 		ReceivedOutputEstimate: s.ReceivedOutput, DeliveredOutputEstimate: s.EstimatedOutput,
 		ReceivedAudioOutputEstimate: s.ReceivedAudioOutput, DeliveredMediaBytes: s.MediaBytes,
+		PostDisconnectDrained:            s.PostDisconnectDrained,
+		PostDisconnectDrainCapturedUsage: s.PostDisconnectDrainCapturedUsage,
+		PostDisconnectDrainDurationMs:    s.PostDisconnectDrainDurationMs,
 	}
 }
 

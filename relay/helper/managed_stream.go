@@ -28,8 +28,8 @@ type managedStreamRead struct {
 // managedStreamScannerHandler 为通用流式提供单写入所有者及一个有界读取者。
 // 参数 c 为下游上下文，resp 为原始响应，info 为活动会话，callback 接收 data 与可停止的转换结果；事件名在此接口中丢弃。
 // 协议和用量由写入所有者逐帧观察；无返回值，终止错误保存在会话，退出前关闭响应并等待读者完成。
-func managedStreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, callback func(string, *StreamResult)) {
-	StreamEventScannerHandler(c, resp, info, func(_ string, data string, sr *StreamResult) { callback(data, sr) })
+func managedStreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, callback func(string, *StreamResult), opts ...StreamScannerOption) {
+	managedProtocolScanner(c, resp, info, false, func(_ string, data string, sr *StreamResult) { callback(data, sr) }, opts...)
 }
 
 // StreamEventScannerHandler 保留事件名以支持扩展 SSE；callback 在单个写入所有者上执行。
@@ -47,7 +47,16 @@ func StreamLineScannerHandler(c *gin.Context, resp *http.Response, info *relayco
 // managedProtocolScanner 串行消费有界读取结果；lines 选择 NDJSON，否则保留完整 SSE 帧。
 // 参数 c 为请求/写入上下文，resp 为有非 nil Body 的上游响应，info 为活动会话；callback 在所有者上接收事件名、data 和转换结果。
 // 无返回值，错误与取消由会话/请求保存；定时 ping 也由同一所有者写出，退出时关闭上游并等待读者。
-func managedProtocolScanner(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, lines bool, callback func(string, string, *StreamResult)) {
+func managedProtocolScanner(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, lines bool, callback func(string, string, *StreamResult), opts ...StreamScannerOption) {
+	if stop, ok := c.Get("stream_keepalive_stop"); ok {
+		stop.(func())()
+	}
+	var cfg streamScannerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	if resp.Body == nil {
 		info.StreamSession.Fail("upstream_read_error", errors.New("missing upstream body"))
 		return
@@ -61,7 +70,15 @@ func managedProtocolScanner(c *gin.Context, resp *http.Response, info *relaycomm
 		resp.Body = body.UnwrapStream()
 	}
 	info.StreamSession.BindUpstream(resp.Body)
-	info.StreamStatus = relaycommon.NewStreamStatus()
+	info.StreamSession.SetDeferCloseOnClientFail(true)
+	defer info.StreamSession.SetDeferCloseOnClientFail(false)
+	if info.StreamStatus == nil {
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		if info.StreamSession != nil {
+			info.StreamSession.Status = info.StreamStatus
+		}
+		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
+	}
 	SetEventStreamHeaders(c)
 	copyCodexSSEHeaders(c, resp)
 	stop, cancel := context.WithCancel(context.Background())
@@ -150,15 +167,19 @@ func managedProtocolScanner(c *gin.Context, resp *http.Response, info *relaycomm
 			info.StreamSession.FailRelay("upstream_protocol_error", fmt.Errorf("stream conversion panic: %v", r))
 		}
 	}()
+	clientDisconnected := false
+loop:
 	for {
 		if c.Request.Context().Err() != nil {
 			info.StreamSession.Termination.ObserveContext()
-			return
+			clientDisconnected = true
+			break
 		}
 		select {
 		case <-c.Request.Context().Done():
 			info.StreamSession.Termination.ObserveContext()
-			return
+			clientDisconnected = true
+			break loop
 		case <-idleC:
 			info.StreamSession.Termination.ObserveTimeout("idle_timeout", constant.StreamingTimeout)
 			info.StreamSession.Fail(relaycommon.StreamEndReasonTimeout, context.DeadlineExceeded)
@@ -168,7 +189,8 @@ func managedProtocolScanner(c *gin.Context, resp *http.Response, info *relaycomm
 			if err := PingData(c); err != nil {
 				info.StreamSession.Termination.Observe("downstream", "ping", err)
 				info.StreamSession.ClientFailed(err)
-				return
+				clientDisconnected = true
+				break loop
 			}
 		case frame, ok := <-reads:
 			if !ok {
@@ -207,19 +229,107 @@ func managedProtocolScanner(c *gin.Context, resp *http.Response, info *relaycomm
 			if len(data) == 0 {
 				continue
 			}
-			if gjson.GetBytes(data, "type").String() != "ping" {
-				info.SetFirstResponseTime()
+			dataStr := string(data)
+			if info.IsFirstResponsePending() {
+				if cfg.isFirstResponse != nil {
+					if cfg.isFirstResponse(dataStr) {
+						info.SetFirstResponseTime()
+					}
+				} else if gjson.GetBytes(data, "type").String() != "ping" {
+					info.SetFirstResponseTime()
+				}
 			}
 			info.ReceivedResponseCount++
 			ExtendWriteDeadline(c)
 			sr.reset()
-			callback(event, string(data), sr)
+			callback(event, dataStr, sr)
 			if sr.IsStopped() {
 				return
 			}
 			if info.StreamSession.ClientError() != nil {
+				clientDisconnected = true
+				break loop
+			}
+		}
+	}
+	if clientDisconnected {
+		drainManagedStreamAfterDisconnect(c, info, lines, reads)
+	}
+}
+
+func drainManagedStreamAfterDisconnect(c *gin.Context, info *relaycommon.RelayInfo, lines bool, reads <-chan managedStreamRead) {
+	defer func() {
+		if r := recover(); r != nil {
+			info.StreamSession.Termination.Observe("gateway", "panic", fmt.Errorf("post-disconnect drain panic: %v", r))
+		}
+	}()
+	if service.IsRelayRequestTimeout(c) {
+		return
+	}
+	if !operation_setting.StreamUsageRecoveryEnabled() {
+		return
+	}
+	budget, ok := info.StreamSession.PostDisconnectDrainBudget(
+		time.Duration(operation_setting.DefaultPostDisconnectDrainTimeoutMs)*time.Millisecond,
+		time.Duration(operation_setting.DefaultPostDisconnectDrainShortTimeoutMs)*time.Millisecond,
+	)
+	if !ok {
+		return
+	}
+	if observer, ok := service.RelayTimeoutObserverFromContext(c); ok {
+		if deadline, hasDeadline := observer.RelayTimeoutDeadline(); hasDeadline {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			if remaining < budget {
+				budget = remaining
+			}
+		}
+	}
+	if !relaycommon.AcquirePostDisconnectDrainSlot(operation_setting.DefaultPostDisconnectDrainMaxConcurrent) {
+		return
+	}
+	defer relaycommon.ReleasePostDisconnectDrainSlot()
+
+	drainStart := time.Now()
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+
+	capturedUsage := false
+	totalBytes := 0
+	for frameCount := 0; frameCount < relaycommon.MaxPostDisconnectDrainFrames; frameCount++ {
+		if service.IsRelayRequestTimeout(c) {
+			break
+		}
+		select {
+		case <-timer.C:
+			info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+			return
+		case frame, ok := <-reads:
+			if !ok || frame.err != nil {
+				info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+				return
+			}
+			totalBytes += len(frame.raw)
+			if totalBytes > relaycommon.MaxPostDisconnectDrainBytes {
+				info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+				return
+			}
+			event, data := relaycommon.StreamFramePayload(frame.raw)
+			if lines {
+				event = ""
+				data = frame.raw
+			}
+			captured, done := info.StreamSession.ObserveDrainEvent(event, data)
+			if captured {
+				capturedUsage = true
+			}
+			if done {
+				info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
 				return
 			}
 		}
 	}
+	info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
 }

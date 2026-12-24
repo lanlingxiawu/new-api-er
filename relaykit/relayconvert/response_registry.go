@@ -433,6 +433,18 @@ func (s *ResponseStreamState) SetUsage(usage *dto.Usage) {
 	}
 }
 
+func (s *ResponseStreamState) ClearUsage() {
+	if s == nil {
+		return
+	}
+	s.usage = nil
+	for _, state := range s.stepStates {
+		if clearer, ok := state.(interface{ ClearStreamUsage() }); ok {
+			clearer.ClearStreamUsage()
+		}
+	}
+}
+
 // FailResponsesStream emits protocol-native terminal error events when the
 // target is OpenAI Responses. It returns handled=false for other targets.
 func (s *ResponseStreamState) FailResponsesStream(code string, message string, param string) ([]ResponseResult, bool) {

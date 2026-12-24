@@ -24,7 +24,7 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	}
 	// Response commitment and cancellation are transport facts, even when the
 	// optional protocol validator is disabled or a specialized handler owns it.
-	if c.Writer != nil && c.Writer.Written() {
+	if relaycommon.ResponseCommitted(c.Writer) {
 		return PolicyDecision{Action: "stop", Reason: "response_committed", Source: "system"}
 	}
 	if c.Request != nil && c.Request.Context().Err() != nil {

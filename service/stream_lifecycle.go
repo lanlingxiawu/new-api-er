@@ -240,12 +240,6 @@ func FinalizeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto
 	if info.RelayFormat != types.RelayFormatOpenAIRealtime || (outcome.Failed && reason != relaycommon.StreamEndReasonReplyStopped) {
 		info.StreamSession.CloseUpstream()
 	}
-	if outcome.Failed && !outcome.ClientGone && !snapshot.ErrorDelivered && (c.Request.Context().Err() == nil || IsRelayRequestTimeout(c)) {
-		WriteStreamTerminalError(c, info, snapshot)
-		// The terminal frame may be delivered after the settlement snapshot was
-		// frozen. Refresh only delivery evidence; usage and failure stay fixed.
-		outcome.Diagnostic.DeliveryEvidence = info.StreamSession.Snapshot().DeliveryEvidence()
-	}
 	if outcome.Failed && !outcome.ClientGone {
 		outcome.ErrorMessage = StreamFailureLogMessage(snapshot, common.UpstreamAddresses(c)...)
 	}
@@ -305,6 +299,12 @@ func FinalizeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto
 		} else {
 			selected = SupplementStreamZeroOutput(c, info, selected, outputEstimate, 0)
 		}
+	}
+	if outcome.Failed && !outcome.ClientGone && !snapshot.ErrorDelivered && (c.Request.Context().Err() == nil || IsRelayRequestTimeout(c)) {
+		WriteStreamTerminalErrorWithUsage(c, info, snapshot, selected, outcome.UsageSource)
+		// The terminal frame may be delivered after the settlement snapshot was
+		// frozen. Refresh only delivery evidence; usage and failure stay fixed.
+		outcome.Diagnostic.DeliveryEvidence = info.StreamSession.Snapshot().DeliveryEvidence()
 	}
 	if timedOutWithoutDelivery && RelayTimeoutBillingMode(c) != NonStreamTimeoutBillingCharge {
 		// 平台承担记录：refund 为输入＋已接收输出，input 为已接收输出（charge 由用户承担，不记）。
@@ -478,6 +478,10 @@ func StreamTerminalFailureText(c *gin.Context) (text string, timedOut bool) {
 // 裸媒体已经写出时直接返回，由调用方关闭流，不插入 SSE。
 // SDK 原 JSON 只添加 SSE 外壳（换行规范化并逐行加 data 字段），Realtime 原载荷逐字节写入 WS。
 func WriteStreamTerminalError(c *gin.Context, info *relaycommon.RelayInfo, snapshot relaycommon.StreamSnapshot) {
+	WriteStreamTerminalErrorWithUsage(c, info, snapshot, nil, "")
+}
+
+func WriteStreamTerminalErrorWithUsage(c *gin.Context, info *relaycommon.RelayInfo, snapshot relaycommon.StreamSnapshot, settledUsage *dto.Usage, usageSource string) {
 	if !info.StreamResponseGate.AllowsStream() {
 		return // 未取得成功上游响应，原控制器负责错误格式与 HTTP 状态。
 	}
@@ -492,6 +496,13 @@ func WriteStreamTerminalError(c *gin.Context, info *relaycommon.RelayInfo, snaps
 	// the upstream frame must not reach the client verbatim.
 	fallback, timedOut := StreamTerminalFailureText(c)
 	message, forwardUpstream := PresentStreamTerminalMessage(c, upstreamPayload, fallback)
+	if forwardUpstream && !timedOut && message == fallback && info.RelayFormat == types.RelayFormatOpenAIResponses && info.GetFinalRequestRelayFormat() != types.RelayFormatOpenAIResponses {
+		if rawMessage := upstreamSnapshotMessage(snapshot); rawMessage != "" {
+			if public := common.PublicErrorText(rawMessage); public != "" && public != rawMessage {
+				message = public
+			}
+		}
+	}
 	// 我方时限切断的流用 relay_timeout，与非流式 504 及消费日志的 error_code 一致；其余为上游流式失败。
 	code, claudeType, geminiCode, geminiStatus := operation_setting.RelayStreamErrorCode, "api_error", 502, "UNAVAILABLE"
 	if timedOut {
@@ -510,7 +521,9 @@ func WriteStreamTerminalError(c *gin.Context, info *relaycommon.RelayInfo, snaps
 		payload = map[string]any{"error": map[string]any{"code": geminiCode, "status": geminiStatus, "message": message}}
 	}
 	data, _ := common.Marshal(payload)
+	defaultData := data
 	frame := []byte("event: " + event + "\ndata: " + string(data) + "\n\n")
+	var originalFrame, originalPayload []byte
 	sdkPayload := false // 原 SDK 载荷在终止写入时用固定缓冲添加外壳，不分配换行放大后的完整 SSE 帧。
 	// 我方时限切断时，截止前读到的上游错误帧不是本流的结束原因，不原样转发。
 	if forwardUpstream && !timedOut && (len(snapshot.ErrorFrame) > 0 || len(snapshot.ErrorPayload) > 0) && info.GetFinalRequestRelayFormat() == info.RelayFormat {
@@ -535,12 +548,23 @@ func WriteStreamTerminalError(c *gin.Context, info *relaycommon.RelayInfo, snaps
 		}
 		if compatible {
 			data = originalData // WS 直接使用原始载荷，不再发送此前构造的通用错误 JSON。
+			originalPayload = originalData
 			if len(snapshot.ErrorFrame) > 0 {
 				frame = snapshot.ErrorFrame
+				originalFrame = snapshot.ErrorFrame
 			} else if info.RelayFormat != types.RelayFormatOpenAIRealtime {
 				sdkPayload = true
 			}
 		}
+	}
+	var prefixFrame []byte
+	if info.RelayFormat != types.RelayFormatOpenAIRealtime {
+		prefixFrame, frame, sdkPayload = BuildBilledErrorTerminalFrames(
+			c, info, settledUsage, usageSource,
+			[]byte("event: "+event+"\ndata: "+string(defaultData)+"\n\n"),
+			originalFrame, originalPayload,
+			forwardUpstream, timedOut, code, message,
+		)
 	}
 	delivered := false
 	WriteRelayTerminalError(c, func() {
@@ -561,6 +585,18 @@ func WriteStreamTerminalError(c *gin.Context, info *relaycommon.RelayInfo, snaps
 		writer.Header().Set("Cache-Control", "no-cache")
 		// 终止错误可能晚于最后正文数分钟；仅续期本次专用写入，不恢复超时后的普通输出。
 		_ = http.NewResponseController(writer).SetWriteDeadline(time.Now().Add(relaycommon.StreamWriteTimeout))
+		if len(prefixFrame) > 0 {
+			if info.StreamWriter != nil {
+				info.StreamWriter.AllowTerminalUsageFrame()
+			}
+			n, err := writer.Write(prefixFrame)
+			if info.StreamWriter != nil {
+				info.StreamWriter.ClearTerminalUsageFrame()
+			}
+			if err != nil || n != len(prefixFrame) {
+				return
+			}
+		}
 		if sdkPayload {
 			// 固定 4 KiB 编码缓冲：多行只扩展线上 data 字段，不在内存中聚合放大后的全帧。
 			encoded := bufio.NewWriterSize(writer, 4096)

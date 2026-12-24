@@ -160,7 +160,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		stop.(func())()
 	}
 	if info.StreamSession.Active() {
-		managedStreamScannerHandler(c, resp, info, dataHandler)
+		managedStreamScannerHandler(c, resp, info, dataHandler, opts...)
 		return
 	}
 

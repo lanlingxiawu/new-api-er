@@ -26,7 +26,6 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
-	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -207,7 +206,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}()
 
 	generalSettings := operation_setting.GetGeneralSetting()
-	if relayFormat == types.RelayFormatClaude && relayInfo.IsStream && generalSettings.PingIntervalEnabled {
+	if shouldStartPreFirstByteKeepAlive(relayFormat, relayInfo.IsStream, generalSettings) {
 		stopKeepAlive := helper.StartStreamKeepAlive(c, time.Duration(generalSettings.PingIntervalSeconds)*time.Second)
 		defer stopKeepAlive()
 	}
@@ -303,7 +302,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		if relayInfo.StreamSession.Active() {
 			state := relayInfo.StreamSession.Snapshot()
-			if state.Accepted || c.Writer.Written() || c.Request.Context().Err() != nil {
+			if state.Accepted || relaycommon.ResponseCommitted(c.Writer) || c.Request.Context().Err() != nil {
 				service.FinalizeStreamFailure(c, relayInfo, newAPIError)
 				return
 			}
@@ -343,21 +342,18 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 }
 
+func shouldStartPreFirstByteKeepAlive(relayFormat types.RelayFormat, isStream bool, generalSettings *operation_setting.GeneralSetting) bool {
+	if !isStream || generalSettings == nil || !generalSettings.PingIntervalEnabled {
+		return false
+	}
+	// Realtime uses WebSocket; native Gemini explicitly disables SSE ping
+	// (DisablePing=true in gemini/advancedcustom adaptors).
+	return relayFormat != types.RelayFormatOpenAIRealtime && relayFormat != types.RelayFormatGemini
+}
+
 func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
-	// 心跳提交响应头后，最终错误继续通过同一个流返回。
-	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
-	if status == nil {
-		status = relaycommon.NewStreamStatus()
-		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, status)
-	}
-	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
-	upstreamURLs := common.UpstreamAddresses(c)
-	if format == types.RelayFormatClaude {
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
-		return
-	}
-	_ = helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-	helper.Done(c)
+	// 心跳提交响应头后，最终错误继续通过同一个流返回，并按下游协议写终止帧。
+	helper.StreamErrorData(c, format, apiError)
 }
 
 // CountClaudeTokens implements Anthropic's token-counting utility endpoint.

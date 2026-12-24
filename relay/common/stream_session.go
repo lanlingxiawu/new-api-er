@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/constant"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -26,27 +27,30 @@ const StreamSessionKey = "unified_stream_session"
 
 // StreamSnapshot 是一次尝试的脱离锁快照；仅由结算所有者转换为日志及最终费用。
 type StreamSnapshot struct {
-	UsageFormat         types.RelayFormat // 从实际上游事件识别的用量口径，透传不依赖是否执行请求转换。
-	Complete            bool              // 已收到协议明确的正常结束，不把传输 EOF 本身当作 SSE 完成。
-	Reason              StreamEndReason   // 首个已记录终止原因，可来自上游或本地处理；客户端写入失败另记录。
-	Err                 error             // 底层错误，只允许进入私有诊断。
-	Evidence            map[string]int    // 统一字段的上游确认累计用量，保留显式零。
-	Effective           bool              // 下游成功写出并刷新了有效内容。
-	ClientErr           error             // 下游写入/刷新错误，区别于上游错误。
-	ErrorFrame          []byte            // 已收到的原始上游错误 SSE 帧，供同协议直接输出。
-	ErrorPayload        []byte            // SDK/WS 原始错误载荷，保留原字节；取得完整原 SSE 帧后释放，不作为日志字段。
-	ErrorDelivered      bool              // 错误已成功发给下游，避免本地重复补发。
-	HTTPObserved        bool              // 已接入 HTTP 响应观察，SDK 可另外送入解码事件。
-	Accepted            bool              // 上游已返回成功 HTTP 状态或有效 SDK/WS 事件。
-	EstimatedOutput     int               // 成功交付文本的累计增量估算，不对每个分片独立取整。
-	ReceivedResponse    bool              // 已解析上游业务响应，不要求下游写入成功。
-	ReceivedOutput      int               // 接收侧文本估算，仅用户断开且无确认用量时采用。
-	OutputReportCurrent bool              // 最近的上游输出计数晚于最后一段已接收内容（message_start 的初值不算）；异常结束时据此决定是否用估算补足。
-	ReceivedAudioOutput int               // Realtime 已接收音频的专用估算，不按压缩字节计量。
-	MediaBytes          int64             // 成功交付的裸媒体字节，仅作为证据，不直接换算成 token。
-	UpstreamFailure     bool              // 首个终止原因确认为上游异常；与兼容计费原因字符串分开记录。
-	UpstreamStarted     bool              // 已通过真实成功响应门控或绑定响应/连接，用于区分响应前超时和成功响应后的超时。
-	TransportFailed     bool              // 历史传输失败证据兼容槽；当前非成功交换不激活新流程，成功交换清零。
+	UsageFormat                      types.RelayFormat // 从实际上游事件识别的用量口径，透传不依赖是否执行请求转换。
+	Complete                         bool              // 已收到协议明确的正常结束，不把传输 EOF 本身当作 SSE 完成。
+	Reason                           StreamEndReason   // 首个已记录终止原因，可来自上游或本地处理；客户端写入失败另记录。
+	Err                              error             // 底层错误，只允许进入私有诊断。
+	Evidence                         map[string]int    // 统一字段的上游确认累计用量，保留显式零。
+	Effective                        bool              // 下游成功写出并刷新了有效内容。
+	ClientErr                        error             // 下游写入/刷新错误，区别于上游错误。
+	ErrorFrame                       []byte            // 已收到的原始上游错误 SSE 帧，供同协议直接输出。
+	ErrorPayload                     []byte            // SDK/WS 原始错误载荷，保留原字节；取得完整原 SSE 帧后释放，不作为日志字段。
+	ErrorDelivered                   bool              // 错误已成功发给下游，避免本地重复补发。
+	HTTPObserved                     bool              // 已接入 HTTP 响应观察，SDK 可另外送入解码事件。
+	Accepted                         bool              // 上游已返回成功 HTTP 状态或有效 SDK/WS 事件。
+	EstimatedOutput                  int               // 成功交付文本的累计增量估算，不对每个分片独立取整。
+	ReceivedResponse                 bool              // 已解析上游业务响应，不要求下游写入成功。
+	ReceivedOutput                   int               // 接收侧文本估算，仅用户断开且无确认用量时采用。
+	OutputReportCurrent              bool              // 最近的上游输出计数晚于最后一段已接收内容（message_start 的初值不算）；异常结束时据此决定是否用估算补足。
+	ReceivedAudioOutput              int               // Realtime 已接收音频的专用估算，不按压缩字节计量。
+	MediaBytes                       int64             // 成功交付的裸媒体字节，仅作为证据，不直接换算成 token。
+	UpstreamFailure                  bool              // 首个终止原因确认为上游异常；与兼容计费原因字符串分开记录。
+	UpstreamStarted                  bool              // 已通过真实成功响应门控或绑定响应/连接，用于区分响应前超时和成功响应后的超时。
+	TransportFailed                  bool              // 历史传输失败证据兼容槽；当前非成功交换不激活新流程，成功交换清零。
+	PostDisconnectDrained            bool
+	PostDisconnectDrainCapturedUsage bool
+	PostDisconnectDrainDurationMs    int64
 }
 
 // StreamSession 保存单次中转尝试的协议和交付状态；短锁不跨网络读取、写出或刷新。
@@ -89,10 +93,12 @@ type StreamSession struct {
 	receivedOnly        bool // 内容跟踪器专用：按接收片段计工具文本，不等待完整交付。
 	receivedTranscript  bool // 接收侧已计入转录 delta，完成快照不再重复估算。
 
-	RequireClaudeProtocol bool // Set by the strict Claude handler before reading; other upstreams retain auto-detection.
-	replyStopErr          error
-	replyErrorDelivered   bool
-	replyWriteErr         error
+	RequireClaudeProtocol  bool // Set by the strict Claude handler before reading; other upstreams retain auto-detection.
+	deferCloseOnClientFail bool // Scanner-owned sessions close upstream in their own defer after optional bounded drain.
+	nearTerminal           bool // Set once a protocol-specific terminal precursor has arrived before the final usage frame.
+	replyStopErr           error
+	replyErrorDelivered    bool
+	replyWriteErr          error
 }
 
 // streamTool 缓存一个待完成工具调用的名称与参数；所有字段仅在会话锁内操作。
@@ -292,6 +298,88 @@ func (s *StreamSession) ReplyWriteError() error {
 	return s.replyWriteErr
 }
 
+// CanEmitClaudeMessageDelta reports whether a Claude stream has emitted message_start
+// and currently has no open content blocks, so a message_delta usage frame is valid.
+func (s *StreamSession) CanEmitClaudeMessageDelta() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.claudeStarted && len(s.claudeBlocks) == 0
+}
+
+// SetDeferCloseOnClientFail lets a scanner-owned session defer closing the upstream
+// body until after the scanner decides whether to run a bounded post-disconnect drain.
+func (s *StreamSession) SetDeferCloseOnClientFail(deferClose bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.deferCloseOnClientFail = deferClose
+	s.mu.Unlock()
+}
+
+// NeedsPostDisconnectDrain reports whether this session is eligible for a bounded
+// post-disconnect drain under the configured scope.
+func (s *StreamSession) NeedsPostDisconnectDrain(scope string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.disabled || s.validationDisabled || !s.ResponseGate.AllowsStream() {
+		return false
+	}
+	if !s.state.Accepted || s.state.Reason != "" || s.replyStopErr != nil {
+		return false
+	}
+	if s.state.OutputReportCurrent && len(s.state.Evidence) > 0 {
+		return false
+	}
+	if scope == operation_setting.PostDisconnectDrainScopeAnyDisconnect {
+		return true
+	}
+	return s.nearTerminal || s.state.Complete
+}
+
+// PostDisconnectDrainBudget returns the bounded drain timeout for this session
+// after a client disconnect: nearTerminalBudget once a protocol near-terminal
+// marker has been observed, or shortBudget for an already-accepted stream so
+// buffered or immediately arriving terminal usage frames are not discarded.
+func (s *StreamSession) PostDisconnectDrainBudget(nearTerminalBudget, shortBudget time.Duration) (time.Duration, bool) {
+	if s == nil {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.disabled || s.validationDisabled || !s.ResponseGate.AllowsStream() {
+		return 0, false
+	}
+	if !s.state.Accepted || s.state.Reason != "" || s.replyStopErr != nil {
+		return 0, false
+	}
+	if s.state.OutputReportCurrent && len(s.state.Evidence) > 0 {
+		return 0, false
+	}
+	if s.nearTerminal || s.state.Complete {
+		return nearTerminalBudget, nearTerminalBudget > 0
+	}
+	return shortBudget, shortBudget > 0
+}
+
+// RecordPostDisconnectDrain stores private diagnostic metrics for a completed drain attempt.
+func (s *StreamSession) RecordPostDisconnectDrain(capturedUsage bool, durationMs int64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.state.PostDisconnectDrained = true
+	s.state.PostDisconnectDrainCapturedUsage = capturedUsage
+	s.state.PostDisconnectDrainDurationMs = durationMs
+	s.mu.Unlock()
+}
+
 // ClientFailed 保存首个下游写入/刷新错误 err 并关闭上游；nil 错误或非活动会话跳过，不覆盖已有上游原因。
 func (s *StreamSession) ClientFailed(err error) {
 	if !s.Active() || err == nil {
@@ -301,8 +389,11 @@ func (s *StreamSession) ClientFailed(err error) {
 	if s.state.ClientErr == nil {
 		s.state.ClientErr = err
 	}
+	deferClose := s.deferCloseOnClientFail
 	s.mu.Unlock()
-	s.CloseUpstream()
+	if !deferClose {
+		s.CloseUpstream()
+	}
 }
 
 // EndRead 处理读取结果 err：未完成时 EOF 记为不完整，其他错误记为读取异常；Complete 已为 true 时忽略所有后续读取错误。
@@ -459,178 +550,10 @@ func (s *StreamSession) ObserveEvent(event string, data []byte) error {
 		s.state.ErrorPayload = bytes.Clone(rawData)
 	}
 	// 一批用量全部校验通过后才更新；累计覆盖，不把重复报告相加。
-	updates := map[string]int{}
-	usageKeys, geminiKeys := streamUsageKeys, geminiStreamUsageKeys
-	sources := []struct {
-		path string
-		keys []streamUsageField
-	}{
-		{"usage", usageKeys}, {"response.usage", usageKeys}, {"message.usage", usageKeys},
-		{"payload.usage.text", usageKeys}, {"Usage", []streamUsageField{{"PromptTokens", "input_tokens"}, {"CompletionTokens", "output_tokens"}}},
-		{"usageMetadata", geminiKeys}, {"usage_metadata", geminiKeys},
-		{"response.meta.billed_units", usageKeys}, {"meta.billed_units", usageKeys}, {"usage.billed_units", usageKeys},
-		{"x_amzn_bedrock_invocationMetrics", []streamUsageField{{"inputTokenCount", "input_tokens"}, {"outputTokenCount", "output_tokens"}}},
-		{"metadata.usage", usageKeys},
-	}
-	for _, source := range sources {
-		// Dify 适配器仅从 message_end 取请求总用量；节点事件和其他渠道的 metadata 不作为该证据。
-		// 放在通用来源之后保证此权威位置覆盖别名，沿用整批校验并保留显式零。
-		if source.path == "metadata.usage" && (s.ChannelType != constant.ChannelTypeDify || kind != "message_end") {
-			continue
-		}
-		u := v.Get(source.path)
-		if !u.Exists() || u.Type == gjson.Null {
-			continue
-		}
-		if !u.IsObject() {
-			s.failLocked("upstream_json_error", errors.New("usage must be an object"))
-			return s.state.Err
-		}
-		// OpenAI Chat 以 prompt/completion 为准，Responses/Claude 以 input/output 为准；顺序固定，禁止 map 迭代随机覆盖显式零。
-		preferInput := strings.HasPrefix(kind, "response.") || strings.HasPrefix(kind, "image_") || strings.HasPrefix(kind, "speech.") || strings.HasPrefix(kind, "transcript.") || s.state.UsageFormat == types.RelayFormatClaude || source.path == "response.usage" || source.path == "message.usage"
-		sourceUpdates := map[string]int{}
-		for _, field := range source.keys {
-			n := u.Get(field.path)
-			if !n.Exists() {
-				continue
-			}
-			if n.Type == gjson.Null && strings.HasPrefix(field.canonical, "cached_tokens_details.") {
-				continue // Nullable modality pointers mean unreported, unlike explicit zero.
-			}
-			if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
-				s.failLocked("upstream_json_error", fmt.Errorf("invalid usage field %s", field.path))
-				return s.state.Err
-			}
-			if preferInput {
-				preferred := field.path
-				switch {
-				case field.path == "prompt_tokens":
-					preferred = "input_tokens"
-				case field.path == "completion_tokens":
-					preferred = "output_tokens"
-				case strings.HasPrefix(field.path, "prompt_tokens_details."):
-					preferred = strings.Replace(field.path, "prompt_tokens_details.", "input_tokens_details.", 1)
-				case strings.HasPrefix(field.path, "completion_tokens_details."):
-					preferred = strings.Replace(field.path, "completion_tokens_details.", "output_tokens_details.", 1)
-				}
-				if preferred != field.path && u.Get(preferred).Exists() {
-					continue
-				}
-			}
-			if _, exists := sourceUpdates[field.canonical]; !exists {
-				sourceUpdates[field.canonical] = int(n.Int())
-			}
-		}
-		if source.path == "usageMetadata" || source.path == "usage_metadata" {
-			// Each modality is cumulative across frames. Sum duplicate entries
-			// only inside one snapshot, and keep omitted modalities unchanged.
-			for _, detail := range []struct{ path, prefix string }{
-				{"promptTokensDetails", "input_"},
-				{"toolUsePromptTokensDetails", "tool_input_"},
-				{"candidatesTokensDetails", "output_"},
-			} {
-				array := u.Get(detail.path)
-				if !array.Exists() || array.Type == gjson.Null {
-					continue
-				}
-				if !array.IsArray() {
-					s.failLocked("upstream_json_error", fmt.Errorf("invalid usage field %s", detail.path))
-					return s.state.Err
-				}
-				entries, valid := 0, true
-				array.ForEach(func(_, item gjson.Result) bool {
-					entries++
-					n, modality := item.Get("tokenCount"), item.Get("modality")
-					if entries > 128 || !item.IsObject() || modality.Type != gjson.String || n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
-						valid = false
-						return false
-					}
-					kind := strings.ToLower(strings.TrimSpace(modality.String()))
-					if kind == "text" || kind == "audio" || kind == "image" {
-						key := detail.prefix + kind + "_tokens"
-						if sourceUpdates[key] > 1_000_000_000-int(n.Int()) {
-							valid = false
-							return false
-						}
-						sourceUpdates[key] += int(n.Int())
-					}
-					return true
-				})
-				if !valid {
-					s.failLocked("upstream_json_error", fmt.Errorf("invalid usage field %s", detail.path))
-					return s.state.Err
-				}
-			}
-		}
-		for key, n := range sourceUpdates {
-			updates[key] = n
-		}
-	}
-	// Baidu/xAI 原适配器按顶层 Chat 总量减输入归一化输出；只用同帧完整组合，不跨帧补缺失字段。
-	// 与其他证据共享批次校验，保留显式零；Responses、图片及其他渠道不借用此总量语义。
-	if (s.ChannelType == constant.ChannelTypeBaidu || s.ChannelType == constant.ChannelTypeXai) && s.ExpectedImages == 0 && !strings.HasPrefix(kind, "response.") {
-		total, prompt := v.Get("usage.total_tokens"), v.Get("usage.prompt_tokens")
-		if total.Exists() {
-			if total.Type != gjson.Number || total.Float() != float64(total.Int()) || total.Int() < 0 || total.Int() > 1_000_000_000 || prompt.Exists() && total.Int() < prompt.Int() {
-				s.failLocked("upstream_json_error", errors.New("invalid usage field total_tokens"))
-				return s.state.Err
-			}
-			if prompt.Exists() {
-				updates["input_tokens"] = int(prompt.Int())
-				updates["output_tokens"] = int(total.Int() - prompt.Int())
-				updates["total_tokens"] = int(total.Int())
-			}
-		}
-	}
-	for key, dst := range map[string]string{"prompt_eval_count": "input_tokens", "eval_count": "output_tokens"} {
-		n := v.Get(key)
-		if n.Exists() {
-			if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
-				s.failLocked("upstream_json_error", fmt.Errorf("invalid usage field %s", key))
-				return s.state.Err
-			}
-			updates[dst] = int(n.Int())
-		}
-	}
-	// 标准缓存证据优先（包括显式零）；仅补已有渠道适配器支持的原始别名。
-	// 与上面字段共享临时映射，任一别名校验失败时整帧不提交，避免把半帧数据用于收费。
-	cachePaths := []string(nil)
-	switch s.ChannelType {
-	case constant.ChannelTypeDeepSeek:
-		cachePaths = []string{"usage.prompt_cache_hit_tokens"}
-	case constant.ChannelTypeMoonshot, constant.ChannelTypeZhipu_v4:
-		cachePaths = []string{"usage.cached_tokens", "usage.prompt_cache_hit_tokens"}
-	case constant.ChannelTypeOpenAI:
-		cachePaths = []string{"timings.cache_n"}
-	}
-	if s.ChannelType == constant.ChannelTypeMoonshot {
-		// choices 中是同一请求累计缓存量，取首个报告而非多候选求和。
-		for _, choice := range v.Get("choices").Array() {
-			n := choice.Get("usage.cached_tokens")
-			if !n.Exists() {
-				continue
-			}
-			if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
-				s.failLocked("upstream_json_error", errors.New("invalid usage field choices.usage.cached_tokens"))
-				return s.state.Err
-			}
-			if _, exists := updates["cached_tokens"]; !exists {
-				updates["cached_tokens"] = int(n.Int())
-			}
-		}
-	}
-	for _, path := range cachePaths {
-		n := v.Get(path)
-		if !n.Exists() {
-			continue
-		}
-		if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
-			s.failLocked("upstream_json_error", fmt.Errorf("invalid usage field %s", path))
-			return s.state.Err
-		}
-		if _, exists := updates["cached_tokens"]; !exists {
-			updates["cached_tokens"] = int(n.Int())
-		}
+	updates, usageErr := s.extractUsageUpdatesLocked(v, kind)
+	if usageErr != nil {
+		s.failLocked("upstream_json_error", usageErr)
+		return s.state.Err
 	}
 	for key, n := range updates {
 		s.state.Evidence[key] = n
@@ -754,6 +677,9 @@ func (s *StreamSession) ObserveEvent(event string, data []byte) error {
 		}
 		delete(s.claudeBlocks, blockIndex)
 		s.claudeBlockBytes -= block.bytes
+		if len(s.claudeBlocks) == 0 && s.claudeLastIndex >= 0 {
+			s.nearTerminal = true
+		}
 		if block.kind == "tool_use" || block.kind == "server_tool_use" {
 			input := block.input
 			if block.args.Len() > 0 {
@@ -787,12 +713,19 @@ func (s *StreamSession) ObserveEvent(event string, data []byte) error {
 			s.claudeStopReason = strings.Clone(reason.Str)
 		}
 		s.claudeStop = s.claudeStop || reason.String() != ""
+		if s.claudeStop {
+			s.nearTerminal = true
+		}
 	case "message_stop":
 		if !s.claudeStarted || !s.claudeStop || len(s.claudeBlocks) > 0 {
 			s.failLocked("upstream_protocol_error", errors.New("incomplete Claude message_stop"))
 			return s.state.Err
 		}
 		s.state.Complete = true
+	case "response.output_text.done", "response.output_item.done", "response.content_part.done", "response.function_call_arguments.done", "response.custom_tool_call_input.done", "response.reasoning_summary_text.done", "response.reasoning_text.done":
+		if !s.claudeStarted {
+			s.nearTerminal = true
+		}
 	case "response.incomplete":
 		if s.claudeStarted {
 			break
@@ -862,7 +795,264 @@ func (s *StreamSession) ObserveEvent(event string, data []byte) error {
 	} else if s.state.ReceivedOutput > receivedBefore {
 		s.state.OutputReportCurrent = false
 	}
+	if s.state.Complete {
+		s.nearTerminal = true
+	}
 	return nil
+}
+
+// ObserveDrainEvent absorbs authoritative upstream usage from frames read during a
+// bounded post-disconnect drain. It runs even after requestContext is canceled,
+// never advances ReceivedOutput estimates, and never alters Reason or ClientErr.
+// Returns (capturedFinalUsage, shouldStopDrain).
+func (s *StreamSession) ObserveDrainEvent(event string, data []byte) (bool, bool) {
+	if s == nil {
+		return false, true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.disabled || s.validationDisabled || !s.ResponseGate.AllowsStream() || s.state.Reason != "" || s.replyStopErr != nil {
+		return false, true
+	}
+	if len(data) > MaxStreamFrameBytes {
+		return false, true
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return false, false
+	}
+	if bytes.Equal(data, []byte("[DONE]")) {
+		return len(s.state.Evidence) > 0 && s.state.OutputReportCurrent, true
+	}
+	if !gjson.ValidBytes(data) {
+		return false, true
+	}
+	v := gjson.ParseBytes(data)
+	if !v.IsObject() {
+		return false, true
+	}
+	kind := v.Get("type").String()
+	if kind == "" {
+		kind = v.Get("event_type").String()
+	}
+	if kind == "" {
+		kind = v.Get("event").String()
+	}
+	if kind == "" {
+		kind = event
+	}
+	if kind == "message_start" || kind == "message_delta" || kind == "message_stop" || (kind == "message" && v.Get("content").IsArray()) {
+		s.state.UsageFormat = types.RelayFormatClaude
+	}
+	if v.Get("usageMetadata").Exists() || v.Get("usage_metadata").Exists() {
+		s.state.UsageFormat = types.RelayFormatGemini
+	}
+	if IsStreamErrorEvent(event, data) || v.Get("Error.Code").Int() != 0 || v.Get("error_code").Int() != 0 || v.Get("header.code").Int() != 0 || v.Get("base_resp.status_code").Int() != 0 {
+		return false, true
+	}
+	updates, err := s.extractUsageUpdatesLocked(v, kind)
+	if err != nil {
+		return false, true
+	}
+	for key, n := range updates {
+		s.state.Evidence[key] = n
+	}
+	_, reportedOutput := updates["output_tokens"]
+	if reportedOutput && kind != "message_start" {
+		s.state.OutputReportCurrent = true
+	}
+	hasFinishMarker := false
+	for _, choice := range v.Get("choices").Array() {
+		if choice.Get("finish_reason").String() != "" {
+			hasFinishMarker = true
+			break
+		}
+	}
+	if !hasFinishMarker {
+		for _, candidate := range v.Get("candidates").Array() {
+			if candidate.Get("finishReason").String() != "" {
+				hasFinishMarker = true
+				break
+			}
+		}
+	}
+	if hasFinishMarker || kind == "content_block_stop" || kind == "response.output_text.done" || kind == "response.output_item.done" || kind == "response.content_part.done" || kind == "response.function_call_arguments.done" || kind == "response.custom_tool_call_input.done" || kind == "response.reasoning_summary_text.done" || kind == "response.reasoning_text.done" {
+		s.nearTerminal = true
+	}
+	isTerminalEvent := kind == "response.completed" || kind == "response.done" || kind == "response.incomplete" ||
+		kind == "message_stop" ||
+		(kind == "message_delta" && reportedOutput) ||
+		kind == "stream-end" || kind == "message_end" || kind == "chat_end" || kind == "conversation.chat.completed" || kind == "done" || kind == "speech.audio.done" || kind == "transcript.text.done" || kind == "finish" ||
+		v.Get("done").Bool() || v.Get("is_end").Bool() || v.Get("is_finished").Bool() || v.Get("payload.choices.status").Int() == 2
+	if len(updates) > 0 && s.state.OutputReportCurrent && (isTerminalEvent || s.nearTerminal || (v.Get("choices").IsArray() && len(v.Get("choices").Array()) == 0)) {
+		return true, true
+	}
+	if isTerminalEvent {
+		return len(updates) > 0 && s.state.OutputReportCurrent, true
+	}
+	return false, false
+}
+
+func (s *StreamSession) extractUsageUpdatesLocked(v gjson.Result, kind string) (map[string]int, error) {
+	updates := map[string]int{}
+	usageKeys, geminiKeys := streamUsageKeys, geminiStreamUsageKeys
+	sources := []struct {
+		path string
+		keys []streamUsageField
+	}{
+		{"usage", usageKeys}, {"response.usage", usageKeys}, {"message.usage", usageKeys},
+		{"payload.usage.text", usageKeys}, {"Usage", []streamUsageField{{"PromptTokens", "input_tokens"}, {"CompletionTokens", "output_tokens"}}},
+		{"usageMetadata", geminiKeys}, {"usage_metadata", geminiKeys},
+		{"response.meta.billed_units", usageKeys}, {"meta.billed_units", usageKeys}, {"usage.billed_units", usageKeys},
+		{"x_amzn_bedrock_invocationMetrics", []streamUsageField{{"inputTokenCount", "input_tokens"}, {"outputTokenCount", "output_tokens"}}},
+		{"metadata.usage", usageKeys},
+	}
+	for _, source := range sources {
+		if source.path == "metadata.usage" && (s.ChannelType != constant.ChannelTypeDify || kind != "message_end") {
+			continue
+		}
+		u := v.Get(source.path)
+		if !u.Exists() || u.Type == gjson.Null {
+			continue
+		}
+		if !u.IsObject() {
+			return nil, errors.New("usage must be an object")
+		}
+		preferInput := strings.HasPrefix(kind, "response.") || strings.HasPrefix(kind, "image_") || strings.HasPrefix(kind, "speech.") || strings.HasPrefix(kind, "transcript.") || s.state.UsageFormat == types.RelayFormatClaude || source.path == "response.usage" || source.path == "message.usage"
+		sourceUpdates := map[string]int{}
+		for _, field := range source.keys {
+			n := u.Get(field.path)
+			if !n.Exists() {
+				continue
+			}
+			if n.Type == gjson.Null && strings.HasPrefix(field.canonical, "cached_tokens_details.") {
+				continue
+			}
+			if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
+				return nil, fmt.Errorf("invalid usage field %s", field.path)
+			}
+			if preferInput {
+				preferred := field.path
+				switch {
+				case field.path == "prompt_tokens":
+					preferred = "input_tokens"
+				case field.path == "completion_tokens":
+					preferred = "output_tokens"
+				case strings.HasPrefix(field.path, "prompt_tokens_details."):
+					preferred = strings.Replace(field.path, "prompt_tokens_details.", "input_tokens_details.", 1)
+				case strings.HasPrefix(field.path, "completion_tokens_details."):
+					preferred = strings.Replace(field.path, "completion_tokens_details.", "output_tokens_details.", 1)
+				}
+				if preferred != field.path && u.Get(preferred).Exists() {
+					continue
+				}
+			}
+			if _, exists := sourceUpdates[field.canonical]; !exists {
+				sourceUpdates[field.canonical] = int(n.Int())
+			}
+		}
+		if source.path == "usageMetadata" || source.path == "usage_metadata" {
+			for _, detail := range []struct{ path, prefix string }{
+				{"promptTokensDetails", "input_"},
+				{"toolUsePromptTokensDetails", "tool_input_"},
+				{"candidatesTokensDetails", "output_"},
+			} {
+				array := u.Get(detail.path)
+				if !array.Exists() || array.Type == gjson.Null {
+					continue
+				}
+				if !array.IsArray() {
+					return nil, fmt.Errorf("invalid usage field %s", detail.path)
+				}
+				entries, valid := 0, true
+				array.ForEach(func(_, item gjson.Result) bool {
+					entries++
+					n, modality := item.Get("tokenCount"), item.Get("modality")
+					if entries > 128 || !item.IsObject() || modality.Type != gjson.String || n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
+						valid = false
+						return false
+					}
+					modKind := strings.ToLower(strings.TrimSpace(modality.String()))
+					if modKind == "text" || modKind == "audio" || modKind == "image" {
+						key := detail.prefix + modKind + "_tokens"
+						if sourceUpdates[key] > 1_000_000_000-int(n.Int()) {
+							valid = false
+							return false
+						}
+						sourceUpdates[key] += int(n.Int())
+					}
+					return true
+				})
+				if !valid {
+					return nil, fmt.Errorf("invalid usage field %s", detail.path)
+				}
+			}
+		}
+		for key, n := range sourceUpdates {
+			updates[key] = n
+		}
+	}
+	if (s.ChannelType == constant.ChannelTypeBaidu || s.ChannelType == constant.ChannelTypeXai) && s.ExpectedImages == 0 && !strings.HasPrefix(kind, "response.") {
+		total, prompt := v.Get("usage.total_tokens"), v.Get("usage.prompt_tokens")
+		if total.Exists() {
+			if total.Type != gjson.Number || total.Float() != float64(total.Int()) || total.Int() < 0 || total.Int() > 1_000_000_000 || prompt.Exists() && total.Int() < prompt.Int() {
+				return nil, errors.New("invalid usage field total_tokens")
+			}
+			if prompt.Exists() {
+				updates["input_tokens"] = int(prompt.Int())
+				updates["output_tokens"] = int(total.Int() - prompt.Int())
+				updates["total_tokens"] = int(total.Int())
+			}
+		}
+	}
+	for key, dst := range map[string]string{"prompt_eval_count": "input_tokens", "eval_count": "output_tokens"} {
+		n := v.Get(key)
+		if n.Exists() {
+			if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
+				return nil, fmt.Errorf("invalid usage field %s", key)
+			}
+			updates[dst] = int(n.Int())
+		}
+	}
+	cachePaths := []string(nil)
+	switch s.ChannelType {
+	case constant.ChannelTypeDeepSeek:
+		cachePaths = []string{"usage.prompt_cache_hit_tokens"}
+	case constant.ChannelTypeMoonshot, constant.ChannelTypeZhipu_v4,
+		constant.ChannelTypeNewAPI, constant.ChannelTypeSub2API,
+		constant.ChannelTypeCustom, constant.ChannelTypeAdvancedCustom,
+		constant.ChannelTypeVLLM, constant.ChannelTypeSGLang:
+		cachePaths = []string{"usage.cached_tokens", "usage.prompt_cache_hit_tokens"}
+	case constant.ChannelTypeOpenAI:
+		cachePaths = []string{"timings.cache_n", "usage.cached_tokens", "usage.prompt_cache_hit_tokens"}
+	}
+	if s.ChannelType == constant.ChannelTypeMoonshot {
+		for _, choice := range v.Get("choices").Array() {
+			n := choice.Get("usage.cached_tokens")
+			if !n.Exists() {
+				continue
+			}
+			if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
+				return nil, errors.New("invalid usage field choices.usage.cached_tokens")
+			}
+			if _, exists := updates["cached_tokens"]; !exists {
+				updates["cached_tokens"] = int(n.Int())
+			}
+		}
+	}
+	for _, path := range cachePaths {
+		n := v.Get(path)
+		if !n.Exists() {
+			continue
+		}
+		if n.Type != gjson.Number || n.Float() != float64(n.Int()) || n.Int() < 0 || n.Int() > 1_000_000_000 {
+			return nil, fmt.Errorf("invalid usage field %s", path)
+		}
+		if _, exists := updates["cached_tokens"]; !exists {
+			updates["cached_tokens"] = int(n.Int())
+		}
+	}
+	return updates, nil
 }
 
 // isGeminiPromptBlocked 判断原始对象 v 是否为无候选的明确策略反馈；空值、默认枚举及损坏结构不算终态。
@@ -894,6 +1084,9 @@ func (s *StreamSession) observeChoicesLocked(choices []gjson.Result, indexKey, f
 			return
 		}
 		s.choices[idx] = s.choices[idx] || choice.Get(finishKey).String() != ""
+		if s.choices[idx] {
+			s.nearTerminal = true
+		}
 	}
 	if len(s.choices) == 0 {
 		return

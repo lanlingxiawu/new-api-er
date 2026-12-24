@@ -348,7 +348,15 @@ func (s *Stream) Finish(c *gin.Context, info *relaycommon.RelayInfo, streamErr *
 			return nil, streamErr
 		}
 		common.SetContextKey(c, constant.ContextKeyResponseStreamStatus, info.StreamStatus)
-		helper.StreamErrorData(c, info.RelayFormat, streamErr)
+		if info.MainStreamMode() && info.RelayFormat == types.RelayFormatGemini {
+			if info.StreamStatus != nil {
+				info.StreamStatus.MarkFailed(string(streamErr.GetErrorCode()), string(streamErr.GetErrorType()), streamErr.StatusCode)
+			}
+			_ = helper.ObjectData(c, gin.H{"error": streamErr.ToOpenAIError(common.UpstreamAddresses(c)...)})
+			helper.Done(c)
+		} else {
+			helper.StreamErrorData(c, info.RelayFormat, streamErr)
+		}
 		completeClaudeStreamUsage(c, info, s.ClaudeResponseInfo)
 		return s.Usage, nil
 	}

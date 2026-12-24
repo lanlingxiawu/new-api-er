@@ -358,6 +358,32 @@ func TestResponseStreamStateUsageTextBranches(t *testing.T) {
 	assert.Equal(t, "", s.UsageText())
 }
 
+func TestResponseStreamStateClearUsage(t *testing.T) {
+	var nilState *ResponseStreamState
+	nilState.ClearUsage()
+
+	state, err := NewResponseStreamState(types.RelayFormatClaude, types.RelayFormatOpenAIResponses, ResponseStreamOptions{
+		ID:      "resp_clear",
+		Model:   "claude-sonnet-4",
+		Created: 1,
+	})
+	require.NoError(t, err)
+	state.SetUsage(&dto.Usage{PromptTokens: 150, CompletionTokens: 10, TotalTokens: 160})
+	require.NotNil(t, state.Usage())
+
+	state.ClearUsage()
+	assert.Nil(t, state.Usage())
+
+	results, handled := state.FailResponsesStream("server_error", "failed", "")
+	require.True(t, handled)
+	require.NotEmpty(t, results)
+	lastEvent, ok := results[len(results)-1].Value.(ChatToResponsesStreamEvent)
+	require.True(t, ok)
+	assert.Equal(t, "response.failed", lastEvent.Type)
+	require.NotNil(t, lastEvent.Payload.Response)
+	assert.Nil(t, lastEvent.Payload.Response.Usage)
+}
+
 // --- 请求 fixture ---
 // 这些构造函数原先与 fork 的 request_registry_test.go 同处一个文件；该文件已
 // 改用上游版本，helper 移到这里，供本包其余 fork 测试复用。

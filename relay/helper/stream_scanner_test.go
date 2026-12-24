@@ -752,4 +752,42 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.True(t, info.IsFirstResponsePending())
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
+
+	t.Run("managed stream honors predicate and preserves StreamStatus reference", func(t *testing.T) {
+		t.Parallel()
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := newPendingInfo(t, c)
+		// Shift StartTime back so Windows' 15.6ms clock granularity cannot make
+		// FirstResponseTime equal StartTime during an in-memory read.
+		info.StartTime = info.StartTime.Add(-time.Second)
+		info.StreamSession = relaycommon.NewStreamSession(types.RelayFormatOpenAI)
+		info.StreamSession.BindContext(c.Request.Context())
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		info.StreamSession.Status = info.StreamStatus
+		originalStatus := info.StreamStatus
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body: io.NopCloser(strings.NewReader(
+				`data: {"choices":[{"delta":{"role":"assistant"}}]}` + "\n\n" +
+					`data: {"choices":[{"delta":{"content":"hi"}}]}` + "\n\n" +
+					`data: {"choices":[{"delta":{"content":"!"}}]}` + "\n\n" +
+					"data: [DONE]\n\n",
+			)),
+		}
+
+		var predCalls atomic.Int64
+		StreamScannerHandler(c, resp, info, func(string, *StreamResult) {}, WithFirstResponsePredicate(func(data string) bool {
+			predCalls.Add(1)
+			return strings.Contains(data, `"content"`)
+		}))
+
+		assert.Equal(t, int64(2), predCalls.Load())
+		assert.True(t, info.HasSendResponse())
+		assert.Same(t, originalStatus, info.StreamStatus)
+		assert.Same(t, originalStatus, info.StreamSession.Status)
+	})
 }

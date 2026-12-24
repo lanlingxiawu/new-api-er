@@ -279,7 +279,7 @@ func mergeClaudeUsage(evidence map[string]int, usage gjson.Result) error {
 		return errors.New("usage must be an object")
 	}
 	updates := make(map[string]int, 8)
-	for _, key := range []string{"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation.ephemeral_5m_input_tokens", "cache_creation.ephemeral_1h_input_tokens", "server_tool_use.web_search_requests"} {
+	for _, key := range []string{"input_tokens", "output_tokens", "output_tokens_details.thinking_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation.ephemeral_5m_input_tokens", "cache_creation.ephemeral_1h_input_tokens", "server_tool_use.web_search_requests"} {
 		value := usage.Get(key)
 		if !value.Exists() {
 			continue
@@ -311,9 +311,15 @@ func confirmedClaudeUsage(e map[string]int) *dto.Usage {
 			cu.CacheCreationInputTokens = five + hour
 		}
 	}
+	if thinking, ok := e["output_tokens_details.thinking_tokens"]; ok {
+		cu.OutputTokensDetails = &dto.ClaudeOutputTokensDetails{ThinkingTokens: thinking}
+	}
 	usage := &dto.Usage{PromptTokens: cu.InputTokens, CompletionTokens: cu.OutputTokens, TotalTokens: cu.InputTokens + cu.OutputTokens, UsageSemantic: "anthropic", BillingUsage: dto.NewClaudeMessagesBillingUsage(cu), ClaudeCacheCreation5mTokens: five, ClaudeCacheCreation1hTokens: hour}
 	usage.PromptTokensDetails.CachedTokens = cu.CacheReadInputTokens
 	usage.PromptTokensDetails.CachedCreationTokens = cu.CacheCreationInputTokens
+	if thinking := cu.GetThinkingTokens(); thinking > 0 {
+		usage.CompletionTokenDetails.ReasoningTokens = thinking
+	}
 	return usage
 }
 
@@ -914,35 +920,112 @@ loop:
 			info.StreamStatus.RecordError(endErr.Error())
 		}
 	}
+	var postDisconnectDrained bool
+	var postDisconnectDrainCapturedUsage bool
+	var postDisconnectDrainDurationMs int64
+	if result.ClientGone && !service.IsRelayRequestTimeout(c) && (!outputUsageCurrent || len(result.Diagnostic.UsageEvidence) == 0) {
+		nearTerminal := (len(protocol.blocks) == 0 && protocol.nextIndex > 0) || protocol.stop
+		eligible := operation_setting.StreamUsageRecoveryEnabled() && (nearTerminal || protocol.started)
+		if eligible {
+			budget := time.Duration(operation_setting.DefaultPostDisconnectDrainShortTimeoutMs) * time.Millisecond
+			if nearTerminal {
+				budget = time.Duration(operation_setting.DefaultPostDisconnectDrainTimeoutMs) * time.Millisecond
+			}
+			if timeoutObs, ok := service.RelayTimeoutObserverFromContext(c); ok {
+				if deadline, hasDeadline := timeoutObs.RelayTimeoutDeadline(); hasDeadline {
+					remaining := time.Until(deadline)
+					if remaining <= 0 {
+						budget = 0
+					} else if remaining < budget {
+						budget = remaining
+					}
+				}
+			}
+			if budget > 0 && relaycommon.AcquirePostDisconnectDrainSlot(operation_setting.DefaultPostDisconnectDrainMaxConcurrent) {
+				func() {
+					defer relaycommon.ReleasePostDisconnectDrainSlot()
+					defer func() {
+						if r := recover(); r != nil {
+							observer.Observe("gateway", "panic", fmt.Errorf("post-disconnect drain panic: %v", r))
+						}
+					}()
+					drainStart := time.Now()
+					timer := time.NewTimer(budget)
+					defer timer.Stop()
+					postDisconnectDrained = true
+					totalBytes := 0
+					for frameCount := 0; frameCount < relaycommon.MaxPostDisconnectDrainFrames; frameCount++ {
+						if service.IsRelayRequestTimeout(c) {
+							break
+						}
+						select {
+						case <-timer.C:
+							postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+							return
+						case frame, ok := <-frames:
+							if !ok || frame.err != nil {
+								postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+								return
+							}
+							totalBytes += len(frame.raw)
+							if totalBytes > relaycommon.MaxPostDisconnectDrainBytes {
+								postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+								return
+							}
+							eventName, payload := relaycommon.StreamFramePayload(frame.raw)
+							payload = bytes.TrimSpace(payload)
+							if len(payload) == 0 {
+								continue
+							}
+							if relaycommon.IsStreamErrorEvent(eventName, payload) || !gjson.ValidBytes(payload) {
+								postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+								return
+							}
+							v := gjson.ParseBytes(payload)
+							if !v.IsObject() {
+								postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+								return
+							}
+							kind := v.Get("type").String()
+							if kind == "message_delta" {
+								usageNode := v.Get("usage")
+								if mergeClaudeUsage(result.Diagnostic.UsageEvidence, usageNode) != nil {
+									postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+									return
+								}
+								for key := range result.Diagnostic.UsageEvidence {
+									if usageNode.Get(key).Exists() {
+										result.Diagnostic.UsagePhases[key] = kind
+									}
+								}
+								if originalBilling != nil {
+									for key, value := range result.Diagnostic.UsageEvidence {
+										previous, exists := originalBillingEvidence[key]
+										if usageNode.Get(key).Exists() && (!exists || previous != value) {
+											originalBilling = nil
+											break
+										}
+									}
+								}
+								if usageNode.Get("output_tokens").Exists() {
+									outputUsageCurrent = true
+									postDisconnectDrainCapturedUsage = true
+									postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+									return
+								}
+							} else if kind == "message_stop" {
+								postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+								return
+							}
+						}
+					}
+					postDisconnectDrainDurationMs = time.Since(drainStart).Milliseconds()
+				}()
+			}
+		}
+	}
 	// 先关闭上游再写终止错误，避免下游慢写继续拖延上游生成。
 	cleanup()
-	genericFailure := i18n.Translate(i18n.LangEn, i18n.MsgClaudeStreamFailed)
-	if upstreamError && reason != relaycommon.StreamEndReasonReplyStopped {
-		// 管理员配置的错误提示替换命中时，不再原样转发上游错误帧。
-		_, upstreamPayload := relaycommon.StreamFramePayload(upstreamErrorFrame)
-		if message, forward := service.PresentStreamTerminalMessage(c, upstreamPayload, genericFailure); forward {
-			service.WriteRelayTerminalError(c, func() { errorDelivered = writeClaudeFrame(c, info.StreamSession, upstreamErrorFrame, true) == nil })
-		} else {
-			payload, _ := common.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}})
-			service.WriteRelayTerminalError(c, func() {
-				errorDelivered = writeClaudeFrame(c, info.StreamSession, []byte("event: error\ndata: "+string(payload)+"\n\n"), true) == nil
-			})
-		}
-	}
-	if result.Failed && !result.ClientGone && !upstreamError && !errorDelivered && reason != relaycommon.StreamEndReasonReplyStopped && (c.Request.Context().Err() == nil || service.IsRelayRequestTimeout(c)) {
-		// 即使内容块尚未关闭，也只发送官方格式 error，不伪造 stop_reason 或成功结束事件。
-		// 我方时限切断时说明是超时（timeout_error 与带秒数的提示），不说成上游失败。
-		fallback, timedOut := service.StreamTerminalFailureText(c)
-		errorType := "api_error"
-		if timedOut {
-			errorType = "timeout_error"
-		}
-		message, _ := service.PresentStreamTerminalMessage(c, nil, fallback)
-		payload, _ := common.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": errorType, "message": message}})
-		service.WriteRelayTerminalError(c, func() {
-			errorDelivered = writeClaudeFrame(c, info.StreamSession, []byte("event: error\ndata: "+string(payload)+"\n\n"), true) == nil
-		})
-	}
 	if result.Failed && !result.ClientGone {
 		if len(upstreamErrorFrame) > 0 {
 			errorLogFrame = upstreamErrorFrame
@@ -959,13 +1042,16 @@ loop:
 	}
 	result.Diagnostic.RejectReason = rejectReason
 	result.Diagnostic.DeliveryEvidence = &relaycommon.StreamDeliveryEvidence{
-		Accepted:                info.StreamResponseGate.AllowsStream(),
-		ReceivedResponse:        result.ReceivedResponse,
-		ProtocolComplete:        protocolComplete,
-		Effective:               result.EffectiveContent,
-		ErrorDelivered:          errorDelivered,
-		ReceivedOutputEstimate:  receivedOutput,
-		DeliveredOutputEstimate: estimatedOutput,
+		Accepted:                         info.StreamResponseGate.AllowsStream(),
+		ReceivedResponse:                 result.ReceivedResponse,
+		ProtocolComplete:                 protocolComplete,
+		Effective:                        result.EffectiveContent,
+		ErrorDelivered:                   errorDelivered,
+		ReceivedOutputEstimate:           receivedOutput,
+		DeliveredOutputEstimate:          estimatedOutput,
+		PostDisconnectDrained:            postDisconnectDrained,
+		PostDisconnectDrainCapturedUsage: postDisconnectDrainCapturedUsage,
+		PostDisconnectDrainDurationMs:    postDisconnectDrainDurationMs,
 	}
 	if attempt := c.GetInt(relaycommon.StreamDiagnosticAttemptKey); attempt > 0 {
 		result.Diagnostic.Attempt = attempt
@@ -1042,6 +1128,50 @@ loop:
 		}
 		service.NoteStreamTimeoutAbsorbed(c, info, input, inputEstimated, receivedOutput, inputOnlyTimeout)
 	}
+	// 在最终计费用量确定之后再写终止帧，仅在符合 Anthropic 官方流式状态机时前置标准 message_delta，
+	// 绝不向 event: error 注入非标准字段。
+	genericFailure := i18n.Translate(i18n.LangEn, i18n.MsgClaudeStreamFailed)
+	canEmitDeltaPrefix := operation_setting.StreamUsageRecoveryEnabled() &&
+		result.Failed && !result.ClientGone && result.UsageSource != "none" && usage != nil && usage.TotalTokens > 0 &&
+		info.StreamResponseGate.AllowsStream() &&
+		protocol.started && len(protocol.blocks) == 0
+	var prefixDeltaFrame []byte
+	if canEmitDeltaPrefix {
+		prefixDeltaFrame, _ = service.BuildBilledErrorClaudeMessageDeltaFrame(usage)
+	}
+	writeStrictTerminal := func(terminalFrame []byte) {
+		service.WriteRelayTerminalError(c, func() {
+			if len(prefixDeltaFrame) > 0 {
+				if err := writeClaudeFrame(c, info.StreamSession, prefixDeltaFrame, true); err != nil {
+					return
+				}
+			}
+			errorDelivered = writeClaudeFrame(c, info.StreamSession, terminalFrame, true) == nil
+		})
+	}
+	if upstreamError && reason != relaycommon.StreamEndReasonReplyStopped {
+		// 管理员配置的错误提示替换命中时，不再原样转发上游错误帧。
+		_, upstreamPayload := relaycommon.StreamFramePayload(upstreamErrorFrame)
+		if message, forward := service.PresentStreamTerminalMessage(c, upstreamPayload, genericFailure); forward {
+			writeStrictTerminal(upstreamErrorFrame)
+		} else {
+			payload, _ := common.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}})
+			writeStrictTerminal([]byte("event: error\ndata: " + string(payload) + "\n\n"))
+		}
+	}
+	if result.Failed && !result.ClientGone && !upstreamError && !errorDelivered && reason != relaycommon.StreamEndReasonReplyStopped && (c.Request.Context().Err() == nil || service.IsRelayRequestTimeout(c)) {
+		// 即使内容块尚未关闭，也只发送官方格式 error，不伪造 stop_reason 或成功结束事件。
+		// 我方时限切断时说明是超时（timeout_error 与带秒数的提示），不说成上游失败。
+		fallback, timedOut := service.StreamTerminalFailureText(c)
+		errorType := "api_error"
+		if timedOut {
+			errorType = "timeout_error"
+		}
+		message, _ := service.PresentStreamTerminalMessage(c, nil, fallback)
+		payload, _ := common.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": errorType, "message": message}})
+		writeStrictTerminal([]byte("event: error\ndata: " + string(payload) + "\n\n"))
+	}
+	result.Diagnostic.DeliveryEvidence.ErrorDelivered = errorDelivered
 	return usage, nil
 }
 

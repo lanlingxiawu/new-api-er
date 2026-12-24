@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -23,6 +24,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
@@ -48,6 +50,32 @@ func newAwsInvokeContext(parent context.Context, managed bool) (context.Context,
 	}
 	return context.WithCancel(parent)
 }
+
+func newAwsDrainableInvokeContext(c *gin.Context, requestContext context.Context) (context.Context, context.CancelFunc) {
+	base := context.WithoutCancel(service.RelayResponseTraceContext(c, requestContext))
+	if service.IsRelayTimeoutManaged(c) {
+		// 不把调用当时的截止时间钉死。首字节之后响应计时会停止或顺延，这里跟着重读。
+		ctx, cancel := context.WithCancelCause(base)
+		stopWatch := service.WatchRelayTimeoutCancel(c, requestContext, func() {
+			cancel(context.DeadlineExceeded)
+		})
+		var once sync.Once
+		return ctx, func() {
+			once.Do(func() {
+				stopWatch()
+				cancel(context.Canceled)
+			})
+		}
+	}
+	if common.RelayTimeout > 0 {
+		return context.WithTimeout(base, time.Duration(common.RelayTimeout)*time.Second)
+	}
+	return context.WithCancel(base)
+}
+
+// awsOnEventDequeued 在事件已经从 SDK 通道取出、尚未判断客户端是否断开时运行。
+// 生产路径保持 nil。测试用它卡住“取出 usage 帧的同一步客户端已断开”这个窗口。
+var awsOnEventDequeued func()
 
 func newAwsInvokeError(requestContext context.Context, err error, operation string) *types.NewAPIError {
 	options := make([]types.NewAPIErrorOptions, 0, 1)
@@ -294,38 +322,94 @@ func awsHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types
 func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (*types.NewAPIError, *dto.Usage) {
 	// SDK events use the protocol policy, never the historical Claude-only key.
 	info.ClaudeStreamMainMode = info.MainStreamMode()
+	// Active 要等上游 200 打开响应门控。调用前只决定上下文能否在断线后继续，返回后再读门控。
+	recoverable := info.StreamSession != nil && info.StreamSession.ValidationEnabled() && operation_setting.StreamUsageRecoveryEnabled()
+	managed := false
+	drainEnabled := false
 	requestContext := c.Request.Context()
-	ctx, cancel := newAwsInvokeContext(service.RelayResponseTraceContext(c, requestContext), service.IsRelayTimeoutManaged(c))
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if recoverable {
+		ctx, cancel = newAwsDrainableInvokeContext(c, requestContext)
+	} else {
+		ctx, cancel = newAwsInvokeContext(service.RelayResponseTraceContext(c, requestContext), service.IsRelayTimeoutManaged(c))
+	}
 	defer cancel()
 
+	var stopPreOpenCancel func() bool
+	var preOpenMu sync.Mutex
+	preOpenSettled := false
+	if recoverable {
+		// 只在 Invoke 返回前取消。返回之后再取消会把已打开的流上下文打死，断线补读看不到 message_delta。
+		stopPreOpenCancel = context.AfterFunc(requestContext, func() {
+			preOpenMu.Lock()
+			defer preOpenMu.Unlock()
+			if !preOpenSettled {
+				cancel()
+			}
+		})
+	}
 	awsResp, err := a.AwsClient.InvokeModelWithResponseStream(ctx, a.AwsReq.(*bedrockruntime.InvokeModelWithResponseStreamInput))
+	preOpenMu.Lock()
+	preOpenSettled = true
+	preOpenMu.Unlock()
+	if stopPreOpenCancel != nil && !stopPreOpenCancel() {
+		// 回调已经启动。再取一次锁，等它看完 preOpenSettled，避免它在我们标记已打开之后仍然取消。
+		preOpenMu.Lock()
+		preOpenMu.Unlock()
+	}
 	if err != nil {
 		markAwsStreamResponseError(info, err)
 		return newAwsInvokeError(requestContext, err, "InvokeModelWithResponseStream"), nil
 	}
+	// 与原先一致：200 打开门控后才走托管收尾。开关只决定断线后是否补读。
+	managed = info.StreamSession.Active()
+	drainEnabled = recoverable && managed
 	stream := awsResp.GetStream()
 	defer stream.Close()
 
 	// Bedrock uses the SDK event reader instead of StreamScannerHandler.
 	// Keep the same per-attempt status for policy, logs and rate limiting.
-	managed := info.StreamSession.Active()
+	if drainEnabled {
+		info.StreamSession.SetDeferCloseOnClientFail(true)
+		defer info.StreamSession.SetDeferCloseOnClientFail(false)
+	}
+	helper.SetEventStreamHeaders(c)
 	if !managed {
 		if info.StreamStatus == nil {
 			info.StreamStatus = relaycommon.NewStreamStatus()
 		}
 		info.StreamStatus.RequireTerminal()
-		helper.SetEventStreamHeaders(c)
 	}
 	output := claude.NewStream(c, info)
 	var streamErr *types.NewAPIError
+	clientDisconnected := false
 	events := stream.Events()
 streamLoop:
 	for {
+		if requestContext.Err() != nil {
+			clientDisconnected = true
+			break streamLoop
+		}
 		select {
+		case <-requestContext.Done():
+			clientDisconnected = true
+			break streamLoop
 		case <-ctx.Done():
 			break streamLoop
 		case event, ok := <-events:
 			if !ok {
+				break streamLoop
+			}
+			if awsOnEventDequeued != nil {
+				awsOnEventDequeued()
+			}
+			if requestContext.Err() != nil {
+				// 事件已经离开通道。不观察就交给后面的补读，会丢掉这帧里的 usage。
+				clientDisconnected = true
+				if drainEnabled {
+					recordDisconnectedAwsEvent(c, info, event)
+				}
 				break streamLoop
 			}
 			if ctx.Err() != nil {
@@ -357,6 +441,11 @@ streamLoop:
 			}
 			if streamErr != nil {
 				if managed {
+					if info.StreamSession.ClientError() != nil {
+						clientDisconnected = true
+						streamErr = nil
+						break streamLoop
+					}
 					if info.RelayFormat == types.RelayFormatClaude && !info.MainStreamMode() {
 						_, _ = output.Finish(c, info, nil)
 					}
@@ -367,13 +456,27 @@ streamLoop:
 		}
 	}
 
+	if clientDisconnected && drainEnabled {
+		info.StreamSession.Termination.ObserveContext()
+		drainAwsStreamAfterDisconnect(c, info, events)
+	}
+	// 先记下真实的调用上下文和读错误。随后的 cancel 只释放上下文，不能把正常结束报成超时。
+	invokeCtxErr := ctx.Err()
 	_ = stream.Close()
-	if stream.Err() != nil {
-		info.StreamSession.EndRead(stream.Err())
+	streamReadErr := stream.Err()
+	cancel()
+	if streamReadErr != nil {
+		info.StreamSession.EndRead(streamReadErr)
 	} else {
 		info.StreamSession.EndRead(io.EOF)
 	}
 	if managed {
+		if streamErr != nil {
+			if info.RelayFormat == types.RelayFormatClaude && !info.MainStreamMode() {
+				_, _ = output.Finish(c, info, nil)
+			}
+			return streamErr, nil
+		}
 		usage, _ := output.Finish(c, info, nil)
 		return nil, usage
 	}
@@ -382,12 +485,12 @@ streamLoop:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContext.Err())
 	case streamErr != nil:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, streamErr)
-	case ctx.Err() != nil:
-		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, ctx.Err())
-		streamErr = newAwsInvokeError(requestContext, ctx.Err(), "InvokeModelWithResponseStream")
-	case stream.Err() != nil:
-		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, stream.Err())
-		streamErr = newAwsInvokeError(requestContext, stream.Err(), "InvokeModelWithResponseStream")
+	case invokeCtxErr != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, invokeCtxErr)
+		streamErr = newAwsInvokeError(requestContext, invokeCtxErr, "InvokeModelWithResponseStream")
+	case streamReadErr != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, streamReadErr)
+		streamErr = newAwsInvokeError(requestContext, streamReadErr, "InvokeModelWithResponseStream")
 	default:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
 	}
@@ -396,6 +499,107 @@ streamLoop:
 	}
 	usage, streamErr := output.Finish(c, info, streamErr)
 	return streamErr, usage
+}
+
+// recordDisconnectedAwsEvent 记下已经取出、但不能再写给断开客户端的那一帧。
+// 用量帧走 ObserveDrainEvent，不推进 ReceivedOutput，也不调用 HandleData。
+func recordDisconnectedAwsEvent(c *gin.Context, info *relaycommon.RelayInfo, event bedrockruntimeTypes.ResponseStream) {
+	if info == nil || info.StreamSession == nil || event == nil {
+		return
+	}
+	switch v := event.(type) {
+	case *bedrockruntimeTypes.ResponseStreamMemberChunk:
+		if v == nil {
+			info.StreamSession.Fail("upstream_protocol_error", errors.New("nil or unknown SDK response type"))
+			logger.LogLegacyStreamError(c, "nil or unknown SDK response type")
+			return
+		}
+		_, _ = info.StreamSession.ObserveDrainEvent("", v.Value.Bytes)
+	case *bedrockruntimeTypes.UnknownUnionMember:
+		tag := ""
+		if v != nil {
+			tag = v.Tag
+		}
+		info.StreamSession.Fail("upstream_protocol_error", fmt.Errorf("unknown SDK tag: %s", tag))
+		logger.LogLegacyStreamError(c, "unknown SDK tag: "+tag)
+	default:
+		info.StreamSession.Fail("upstream_protocol_error", errors.New("nil or unknown SDK response type"))
+		logger.LogLegacyStreamError(c, "nil or unknown SDK response type")
+	}
+}
+
+func drainAwsStreamAfterDisconnect(c *gin.Context, info *relaycommon.RelayInfo, events <-chan bedrockruntimeTypes.ResponseStream) {
+	defer func() {
+		if r := recover(); r != nil {
+			info.StreamSession.Termination.Observe("gateway", "panic", fmt.Errorf("aws post-disconnect drain panic: %v", r))
+		}
+	}()
+	if service.IsRelayRequestTimeout(c) {
+		return
+	}
+	budget, ok := info.StreamSession.PostDisconnectDrainBudget(
+		time.Duration(operation_setting.DefaultPostDisconnectDrainTimeoutMs)*time.Millisecond,
+		time.Duration(operation_setting.DefaultPostDisconnectDrainShortTimeoutMs)*time.Millisecond,
+	)
+	if !ok {
+		return
+	}
+	if observer, ok := service.RelayTimeoutObserverFromContext(c); ok {
+		if deadline, hasDeadline := observer.RelayTimeoutDeadline(); hasDeadline {
+			remaining := time.Until(deadline)
+			if remaining <= 0 {
+				return
+			}
+			if remaining < budget {
+				budget = remaining
+			}
+		}
+	}
+	if !relaycommon.AcquirePostDisconnectDrainSlot(operation_setting.DefaultPostDisconnectDrainMaxConcurrent) {
+		return
+	}
+	defer relaycommon.ReleasePostDisconnectDrainSlot()
+
+	drainStart := time.Now()
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+
+	capturedUsage := false
+	totalBytes := 0
+	for frameCount := 0; frameCount < relaycommon.MaxPostDisconnectDrainFrames; frameCount++ {
+		if service.IsRelayRequestTimeout(c) {
+			break
+		}
+		select {
+		case <-timer.C:
+			info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+			return
+		case event, ok := <-events:
+			if !ok {
+				info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+				return
+			}
+			chunk, ok := event.(*bedrockruntimeTypes.ResponseStreamMemberChunk)
+			if !ok {
+				info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+				return
+			}
+			totalBytes += len(chunk.Value.Bytes)
+			if totalBytes > relaycommon.MaxPostDisconnectDrainBytes {
+				info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+				return
+			}
+			captured, done := info.StreamSession.ObserveDrainEvent("", chunk.Value.Bytes)
+			if captured {
+				capturedUsage = true
+			}
+			if done {
+				info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
+				return
+			}
+		}
+	}
+	info.StreamSession.RecordPostDisconnectDrain(capturedUsage, time.Since(drainStart).Milliseconds())
 }
 
 // Nova模型处理函数

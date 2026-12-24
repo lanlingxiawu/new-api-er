@@ -52,7 +52,7 @@ func TestForkManagedGeminiFinalizerRejectsUnfinishedGeneration(t *testing.T) {
 			require.False(t, info.StreamResult.SettlementAttempted)
 			require.Equal(t, fault.failed, info.StreamResult.Failed)
 			require.Equal(t, !fault.failed, info.StreamSession.ProtocolComplete())
-			doneTools, errors, success := 0, 0, 0
+			doneTools, errors, errorEvents, failedEvents, success := 0, 0, 0, 0, 0
 			for frame := range strings.SplitSeq(recorder.Body.String(), "\n\n") {
 				_, data := relaycommon.StreamFramePayload([]byte(frame))
 				if len(data) == 0 {
@@ -63,6 +63,12 @@ func TestForkManagedGeminiFinalizerRejectsUnfinishedGeneration(t *testing.T) {
 				if relaycommon.IsStreamErrorEvent("", data) {
 					errors++
 				}
+				switch event.Get("type").String() {
+				case "error":
+					errorEvents++
+				case "response.failed":
+					failedEvents++
+				}
 				if event.Get("type").String() == "response.function_call_arguments.done" || event.Get("type").String() == "response.output_item.done" && event.Get("item.type").String() == "function_call" {
 					doneTools++
 				}
@@ -71,7 +77,9 @@ func TestForkManagedGeminiFinalizerRejectsUnfinishedGeneration(t *testing.T) {
 				}
 			}
 			if fault.failed {
-				require.Equal(t, 1, errors)
+				require.Equal(t, 1, errorEvents)
+				require.Equal(t, 1, failedEvents)
+				require.Equal(t, 2, errors)
 				require.Zero(t, success)
 
 				require.Zero(t, doneTools, "no success finalizer after a scanner-owned failure")
@@ -132,7 +140,7 @@ func TestForkManagedGeminiHostedFinalizerGuard(t *testing.T) {
 			require.NotNil(t, info.ResponsesUsageInfo)
 			require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolGoogleSearch)
 			require.Equal(t, 2, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolGoogleSearch].CallCount, "actual upstream search evidence remains counted")
-			searchDone, searchAdded, errors, success := 0, 0, 0, 0
+			searchDone, searchAdded, errors, errorEvents, failedEvents, success := 0, 0, 0, 0, 0, 0
 			for frame := range strings.SplitSeq(recorder.Body.String(), "\n\n") {
 				_, data := relaycommon.StreamFramePayload([]byte(frame))
 				if len(data) == 0 {
@@ -142,6 +150,12 @@ func TestForkManagedGeminiHostedFinalizerGuard(t *testing.T) {
 				event := gjson.ParseBytes(data)
 				if relaycommon.IsStreamErrorEvent("", data) {
 					errors++
+				}
+				switch event.Get("type").String() {
+				case "error":
+					errorEvents++
+				case "response.failed":
+					failedEvents++
 				}
 				if event.Get("type").String() == "response.web_search_call.completed" {
 					searchDone++
@@ -161,7 +175,9 @@ func TestForkManagedGeminiHostedFinalizerGuard(t *testing.T) {
 				}
 			}
 			if fault.failed {
-				require.Equal(t, 1, errors)
+				require.Equal(t, 1, errorEvents)
+				require.Equal(t, 1, failedEvents)
+				require.Equal(t, 2, errors)
 				require.Zero(t, success)
 
 				require.Zero(t, searchAdded)

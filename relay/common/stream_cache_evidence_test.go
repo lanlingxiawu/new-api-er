@@ -26,6 +26,11 @@ func TestStreamCacheEvidenceValidation(t *testing.T) {
 		{"choice missing", `{"choices":[{"delta":{}},{"usage":{"cached_tokens":7}}],"usage":{"cached_tokens":88}}`, constant.ChannelTypeMoonshot, 7, true},
 		{"root zero", `{"usage":{"cached_tokens":0,"prompt_cache_hit_tokens":99}}`, constant.ChannelTypeZhipu_v4, 0, true},
 		{"timings zero", `{"timings":{"cache_n":0}}`, constant.ChannelTypeOpenAI, 0, true},
+		{"openai proxy deepseek cache", `{"usage":{"prompt_tokens":1000,"prompt_cache_hit_tokens":600}}`, constant.ChannelTypeOpenAI, 600, true},
+		{"newapi proxy deepseek cache", `{"usage":{"prompt_tokens":1000,"prompt_cache_hit_tokens":750}}`, constant.ChannelTypeNewAPI, 750, true},
+		{"sub2api proxy root cached_tokens", `{"usage":{"prompt_tokens":1000,"cached_tokens":420}}`, constant.ChannelTypeSub2API, 420, true},
+		{"custom proxy deepseek cache", `{"usage":{"prompt_tokens":1000,"prompt_cache_hit_tokens":510}}`, constant.ChannelTypeCustom, 510, true},
+		{"advancedcustom proxy root cached_tokens", `{"usage":{"prompt_tokens":1000,"cached_tokens":330}}`, constant.ChannelTypeAdvancedCustom, 330, true},
 		{"limit", `{"usage":{"prompt_cache_hit_tokens":1000000000}}`, constant.ChannelTypeDeepSeek, 1000000000, true},
 		{"unrelated channel", `{"usage":{"cached_tokens":99,"prompt_cache_hit_tokens":99},"timings":{"cache_n":99}}`, constant.ChannelTypeAnthropic, 0, false},
 	} {

@@ -273,7 +273,12 @@ func TestRelayKeepAliveHonorsStreamSettings(t *testing.T) {
 }
 
 func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
-	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI} {
+	for _, format := range []types.RelayFormat{
+		types.RelayFormatClaude,
+		types.RelayFormatOpenAI,
+		types.RelayFormatGemini,
+		types.RelayFormatOpenAIResponses,
+	} {
 		t.Run(string(format), func(t *testing.T) {
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
@@ -292,10 +297,17 @@ func TestRelayStreamErrorAfterKeepAlive(t *testing.T) {
 			require.True(t, ok)
 			require.True(t, status.ResponseFailed(), "stream errors must not consume the successful-request rate limit")
 			require.Equal(t, http.StatusBadRequest, status.OutcomeSnapshot().ErrorStatus)
-			if format == types.RelayFormatClaude {
-				require.Contains(t, recorder.Body.String(), "event: error\n")
-			} else {
-				require.Contains(t, recorder.Body.String(), "data: [DONE]")
+			body := recorder.Body.String()
+			switch format {
+			case types.RelayFormatClaude, types.RelayFormatOpenAIResponses:
+				require.Contains(t, body, "event: error\n")
+				require.NotContains(t, body, "data: [DONE]")
+			case types.RelayFormatGemini:
+				require.Contains(t, body, `"code":400`)
+				require.Contains(t, body, `"status":"INVALID_ARGUMENT"`)
+				require.NotContains(t, body, "data: [DONE]")
+			default:
+				require.Contains(t, body, "data: [DONE]")
 			}
 		})
 	}

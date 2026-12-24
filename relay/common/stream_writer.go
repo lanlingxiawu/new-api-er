@@ -43,6 +43,7 @@ type StreamWriter struct {
 	media              int                   // 当前等待刷新确认的裸媒体字节。
 	jsonBody           []byte                // 入口流式而渠道返回完整 JSON 时，最多一帧大小的待确认交付。
 	writeErr           error                 // 底层写/刷新错误；后续调用沿用同一错误。
+	allowTerminalUsage bool                  // 下一次失败后的纯用量尾帧由终止写入器显式放行一次。
 	budget             StreamWriteBudget
 }
 
@@ -55,9 +56,53 @@ func NewStreamWriter(writer gin.ResponseWriter, session *StreamSession, estimate
 // Unwrap 让 ResponseController/专用处理器找到原有响应写入器，不改变连接管理。
 func (w *StreamWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// ResponseCommitted reports whether real response headers or body bytes
+// (beyond pre-first-byte SSE keepalive comments) have been written to w.
+// Retries must check this rather than w.Written(), because keepalive pings
+// commit the wire stream without delivering any upstream response data.
+func ResponseCommitted(w gin.ResponseWriter) bool {
+	if w == nil {
+		return false
+	}
+	var cur http.ResponseWriter = w
+	for range 16 {
+		if committed, ok := cur.(interface{ BusinessWritten() bool }); ok {
+			return committed.BusinessWritten()
+		}
+		unwrapper, ok := cur.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			break
+		}
+		cur = unwrapper.Unwrap()
+	}
+	return w.Written()
+}
+
 // OwnsWriteDeadline reports whether this wrapper still manages writes. Native
 // protocol handlers can disable the session and take over the byte budget.
 func (w *StreamWriter) OwnsWriteDeadline() bool { return w.session.Active() }
+
+// AllowTerminalUsageFrame lets one failed-stream usage tail frame through so a
+// terminal frame written behind outer response wrappers reaches the client once.
+func (w *StreamWriter) AllowTerminalUsageFrame() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.allowTerminalUsage = true
+	w.mu.Unlock()
+}
+
+// ClearTerminalUsageFrame drops an unused AllowTerminalUsageFrame grant, e.g.
+// when the terminal frame was written below this wrapper and never reached it.
+func (w *StreamWriter) ClearTerminalUsageFrame() {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.allowTerminalUsage = false
+	w.mu.Unlock()
+}
 
 // WriteString 把字符串 s 交给 Write，返回其接受长度和错误，避免 StringWriter 快捷路径绕过计量。
 func (w *StreamWriter) WriteString(s string) (int, error) { return w.Write([]byte(s)) }
@@ -135,8 +180,12 @@ func (w *StreamWriter) Write(p []byte) (n int, err error) {
 			if scope == streamSuccessClaudeDelta && !w.session.claudeStop && !w.session.state.Complete {
 				blocked = true
 			}
+			allowedTerminalUsage := blocked && scope == streamSuccessUsageTail && w.allowTerminalUsage
+			if allowedTerminalUsage {
+				w.allowTerminalUsage = false
+			}
 			w.session.mu.Unlock()
-			if blocked {
+			if blocked && !allowedTerminalUsage {
 				w.pending = w.pending[end:]
 				continue
 			}

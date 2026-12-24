@@ -72,10 +72,16 @@ func TestForkManagedClaudeFinalizerRejectsUnfinishedTool(t *testing.T) {
 				require.True(t, info.StreamResult.Failed)
 				require.False(t, info.StreamSession.ProtocolComplete())
 				require.Equal(t, fault.reason, string(info.StreamStatus.EndReason))
-				errors, doneTools, reasoningDeltas := 0, 0, 0
+				errors, errorEvents, failedEvents, doneTools, reasoningDeltas := 0, 0, 0, 0, 0
 				for _, event := range events {
 					if relaycommon.IsStreamErrorEvent("", []byte(event.Raw)) {
 						errors++
+					}
+					switch event.Get("type").String() {
+					case "error":
+						errorEvents++
+					case "response.failed":
+						failedEvents++
 					}
 					if event.Get("type").String() == "response.function_call_arguments.done" || event.Get("type").String() == "response.output_item.done" && event.Get("item.type").String() == "function_call" {
 						doneTools++
@@ -87,7 +93,13 @@ func TestForkManagedClaudeFinalizerRejectsUnfinishedTool(t *testing.T) {
 					require.Empty(t, event.Get("candidates.0.finishReason").String())
 					require.Empty(t, event.Get("choices.0.finish_reason").String())
 				}
-				require.Equal(t, 1, errors)
+				if format == types.RelayFormatOpenAIResponses {
+					require.Equal(t, 1, errorEvents)
+					require.Equal(t, 1, failedEvents)
+					require.Equal(t, 2, errors)
+				} else {
+					require.Equal(t, 1, errors)
+				}
 
 				require.Zero(t, doneTools, "an open upstream tool must not become executable")
 				require.Equal(t, baseline.CompletionTokens, usage.CompletionTokens, "no unfinished tool output tokens")

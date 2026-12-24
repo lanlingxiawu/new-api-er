@@ -581,3 +581,12 @@ func TestErrOptionWithSafeMessageSkipsMaskingOnlyWhenSet(t *testing.T) {
 	require.Equal(t, text, safe.ToOpenAIError().Message)
 	require.Equal(t, text, safe.ToClaudeError().Message)
 }
+
+func TestMaskSensitiveError_RedactsNetworkErrorForCountTokenFailed(t *testing.T) {
+	networkErr := NewError(errors.New(`Get "http://10.0.0.5:8080/img.png": dial tcp 10.0.0.5:8080: connect: connection refused`), ErrorCodeCountTokenFailed)
+	require.Equal(t, kitutil.NetworkErrorMessage, networkErr.MaskSensitiveError())
+	require.Equal(t, kitutil.NetworkErrorMessage, networkErr.ToOpenAIError().Message)
+
+	nonNetworkErr := NewError(errors.New("unsupported image format"), ErrorCodeCountTokenFailed)
+	require.Equal(t, "unsupported image format", nonNetworkErr.MaskSensitiveError())
+}

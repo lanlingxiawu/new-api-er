@@ -927,6 +927,7 @@ func TestClaudeResponsesFailureFixedPrice(t *testing.T) {
 			assert.NotContains(t, string(body), "backend.test")
 			assert.Equal(t, 2, strings.Count(string(body), "Network connection failed or server not responding"))
 			if tc.output {
+				drainRelayLogsForTest(t)
 				var log model.Log
 				require.NoError(t, model.LOG_DB.Where("token_id = ? AND type = ?", fixture.token.Id, model.LogTypeConsume).Take(&log).Error)
 				assert.NotContains(t, log.Other, "backend.test")

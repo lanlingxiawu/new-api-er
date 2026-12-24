@@ -13,10 +13,14 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 )
 
 func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
+	if info != nil {
+		info.FinalRequestRelayFormat = types.RelayFormatClaude
+	}
 	prepareClaudeMainStream(resp, info)
 	stream := NewStream(c, info)
 	state, err := relayconvert.NewResponseStreamState(types.RelayFormatClaude, types.RelayFormatOpenAIResponses, relayconvert.ResponseStreamOptions{
@@ -106,6 +110,16 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			return nil, upstreamErr
 		}
 		types.ErrOptionWithSkipRetry()(upstreamErr)
+		if operation_setting.StreamUsageRecoveryEnabled() {
+			if stream.hasOutput {
+				usage := buildOpenAIStyleUsageFromClaudeUsage(stream.Usage)
+				if usage.TotalTokens > 0 {
+					state.SetUsage(&usage)
+				}
+			} else {
+				state.ClearUsage()
+			}
+		}
 		results, handled := service.FailResponsesStream(c, state, upstreamErr)
 		if !handled {
 			return nil, upstreamErr

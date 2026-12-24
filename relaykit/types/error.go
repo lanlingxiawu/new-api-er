@@ -23,6 +23,14 @@ type ClaudeError struct {
 	Message string `json:"message,omitempty"`
 }
 
+// GeminiError is a Google RPC Status carried as GenerateContentResponse.error.
+// Code is the HTTP status number; Gemini clients require that field to be a number.
+type GeminiError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+	Status  string `json:"status"`
+}
+
 type ErrorType string
 
 const (
@@ -174,9 +182,6 @@ func (e *NewAPIError) MaskSensitiveError(upstreamURLs ...string) string {
 	}
 	if e.Err == nil {
 		return string(e.errorCode)
-	}
-	if e.errorCode == ErrorCodeCountTokenFailed {
-		return e.Error()
 	}
 	return kitutil.StripRequestIds(e.publicMessage(e.Err.Error(), upstreamURLs))
 }
@@ -352,6 +357,54 @@ func (e *NewAPIError) ToClaudeError(upstreamURLs ...string) ClaudeError {
 		result.Message = string(e.errorType)
 	}
 	return result
+}
+
+// ToGeminiError masks upstream addresses the same way as ToClaudeError and
+// returns the Google RPC status object used by Gemini streaming clients.
+func (e *NewAPIError) ToGeminiError(upstreamURLs ...string) GeminiError {
+	code := http.StatusInternalServerError
+	if e != nil && e.StatusCode > 0 {
+		code = e.StatusCode
+	}
+	message := ""
+	errorType := ErrorTypeNewAPIError
+	if e != nil {
+		message = e.publicMessage(e.relayMessage(), upstreamURLs)
+		errorType = e.errorType
+	}
+	if message == "" {
+		message = string(errorType)
+	}
+	return GeminiError{Code: code, Message: message, Status: geminiRPCStatus(code)}
+}
+
+// geminiRPCStatus maps an HTTP status onto a Google RPC status name.
+// 502 stays UNAVAILABLE so a stream failure matches the Gemini terminal frame.
+func geminiRPCStatus(statusCode int) string {
+	switch statusCode {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge:
+		return "INVALID_ARGUMENT"
+	case http.StatusUnauthorized:
+		return "UNAUTHENTICATED"
+	case http.StatusForbidden:
+		return "PERMISSION_DENIED"
+	case http.StatusNotFound:
+		return "NOT_FOUND"
+	case http.StatusConflict:
+		return "ABORTED"
+	case http.StatusTooManyRequests:
+		return "RESOURCE_EXHAUSTED"
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return "DEADLINE_EXCEEDED"
+	case http.StatusNotImplemented:
+		return "UNIMPLEMENTED"
+	case http.StatusBadGateway, http.StatusServiceUnavailable:
+		return "UNAVAILABLE"
+	}
+	if statusCode >= 400 && statusCode < 500 {
+		return "INVALID_ARGUMENT"
+	}
+	return "INTERNAL"
 }
 
 // anthropicErrorTypes are the error.type values of the Anthropic Messages API;

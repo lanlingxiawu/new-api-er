@@ -14,6 +14,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -22,10 +23,11 @@ import (
 // streamKeepAliveWriter 在业务写入前保活，写入开始时等待心跳退出。
 type streamKeepAliveWriter struct {
 	gin.ResponseWriter
-	mutex       sync.Mutex
-	cancel      context.CancelFunc
-	done        chan struct{}
-	pingContext *gin.Context
+	mutex           sync.Mutex
+	cancel          context.CancelFunc
+	done            chan struct{}
+	pingContext     *gin.Context
+	businessWritten bool
 }
 
 func (writer *streamKeepAliveWriter) stop() {
@@ -37,23 +39,39 @@ func (writer *streamKeepAliveWriter) Unwrap() http.ResponseWriter {
 	return writer.ResponseWriter
 }
 
+func (writer *streamKeepAliveWriter) BusinessWritten() bool {
+	writer.mutex.Lock()
+	defer writer.mutex.Unlock()
+	return writer.businessWritten
+}
+
+func (writer *streamKeepAliveWriter) markBusinessWritten() {
+	writer.mutex.Lock()
+	writer.businessWritten = true
+	writer.mutex.Unlock()
+}
+
 func (writer *streamKeepAliveWriter) Write(data []byte) (int, error) {
 	writer.stop()
+	writer.markBusinessWritten()
 	return writer.ResponseWriter.Write(data)
 }
 
 func (writer *streamKeepAliveWriter) WriteString(data string) (int, error) {
 	writer.stop()
+	writer.markBusinessWritten()
 	return writer.ResponseWriter.WriteString(data)
 }
 
 func (writer *streamKeepAliveWriter) WriteHeader(status int) {
 	writer.stop()
+	writer.markBusinessWritten()
 	writer.ResponseWriter.WriteHeader(status)
 }
 
 func (writer *streamKeepAliveWriter) WriteHeaderNow() {
 	writer.stop()
+	writer.markBusinessWritten()
 	writer.ResponseWriter.WriteHeaderNow()
 }
 
@@ -224,6 +242,45 @@ func SetEventStreamHeaders(c *gin.Context) {
 			if managed.OwnsWriteDeadline() {
 				return
 			}
+			if operation_setting.StreamUsageRecoveryEnabled() {
+				// 响应门控尚未接受上游响应时，受管写入器暂时未激活；原生处理器
+				// 也可能禁用会话。开启流式异常用量补全时把它保持在最外层，将
+				// 逐次写入的期限包装放到采集包装下方，既避免外层包装拦住终止
+				// 用量帧，也让重试仍能按原有顺序解包 StreamWriter 与采集包装。
+				hasDeadlineWriter := false
+				var capture *relaycommon.DownstreamCaptureWriter
+				var probe http.ResponseWriter = managed.ResponseWriter
+				for range 16 {
+					switch typed := probe.(type) {
+					case *streamResponseWriter:
+						hasDeadlineWriter = true
+					case *relaycommon.DownstreamCaptureWriter:
+						if capture == nil {
+							capture = typed
+						}
+					}
+					if hasDeadlineWriter {
+						break
+					}
+					unwrapper, ok := probe.(interface{ Unwrap() http.ResponseWriter })
+					if !ok {
+						break
+					}
+					probe = unwrapper.Unwrap()
+				}
+				if !hasDeadlineWriter {
+					wrapper := &streamResponseWriter{}
+					if capture != nil {
+						wrapper.ResponseWriter = capture.ResponseWriter
+						capture.ResponseWriter = wrapper
+					} else {
+						wrapper.ResponseWriter = managed.ResponseWriter
+						managed.ResponseWriter = wrapper
+					}
+				}
+				return
+			}
+			// 开关关闭时保持原有包装顺序，不改变主干流路径行为。
 		case *streamResponseWriter:
 			return
 		}
@@ -344,8 +401,8 @@ func Done(c *gin.Context) {
 func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
 	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyResponseStreamStatus)
 	// An adaptor can return an error for a refund after it has already sent
-	// response.failed. Appending a Chat error and [DONE] corrupts that stream.
-	if format == types.RelayFormatOpenAIResponses && status.ResponseFailed() {
+	// response.failed. Appending another error frame corrupts that stream.
+	if status != nil && format == types.RelayFormatOpenAIResponses && status.ResponseFailed() {
 		return
 	}
 	if status == nil {
@@ -354,12 +411,29 @@ func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.N
 	}
 	status.MarkFailed(string(apiError.GetErrorCode()), string(apiError.GetErrorType()), apiError.StatusCode)
 	upstreamURLs := common.UpstreamAddresses(c)
-	if format == types.RelayFormatClaude {
+	switch format {
+	case types.RelayFormatClaude:
 		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError(upstreamURLs...)})
-		return
+	case types.RelayFormatGemini:
+		// Gemini GenerateContent streams use a Google RPC error object.
+		// [DONE] is not part of that protocol.
+		_ = ObjectData(c, gin.H{"error": apiError.ToGeminiError(upstreamURLs...)})
+	case types.RelayFormatOpenAIResponses:
+		openAIError := apiError.ToOpenAIError(upstreamURLs...)
+		encoded, err := common.Marshal(map[string]any{
+			"type":    "error",
+			"code":    openAIError.Code,
+			"message": openAIError.Message,
+			"param":   nil,
+		})
+		if err != nil {
+			return
+		}
+		_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(encoded))
+	default:
+		_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
+		Done(c)
 	}
-	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError(upstreamURLs...)})
-	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

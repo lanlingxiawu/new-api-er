@@ -86,6 +86,21 @@ func SaveConfigGroup(module string, values map[string]string, audit ...*AuditCha
 			return false, err
 		}
 		return true, nil
+	case "stream_usage_setting":
+		raw, ok := values["enabled"]
+		if !ok || len(values) != 1 {
+			return false, fmt.Errorf("configuration field is not editable")
+		}
+		if raw != "true" && raw != "false" {
+			return false, fmt.Errorf("invalid boolean configuration value")
+		}
+		prefixed[module+".enabled"] = raw
+		if err := persistOptionsTx(prefixed, audit...); err != nil {
+			return false, err
+		}
+		operation_setting.ReplaceStreamUsageSetting(operation_setting.StreamUsageSetting{
+			Enabled: raw == "true",
+		})
 	case "group_retry_policy", "group_retry_times", "group_retry_guard_setting":
 		var err error
 		prefixed, err = saveGroupRetryPolicy(module, values, audit...)

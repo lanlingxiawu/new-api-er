@@ -13,8 +13,10 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // TestUnifiedStreamBillingMatrix 验证六行异常合同、显式零、非流式隔离，不访问资金数据库。
@@ -458,3 +460,67 @@ func TestFinalizeStreamUsageSupplementsZeroCompletionWithMedia(t *testing.T) {
 }
 
 func (b *streamReserveFixture) ReserveBeforeSubmit(target int) error { return b.Reserve(target) }
+
+func TestBuildBilledErrorTerminalFramesStripsLeakedUsageWhenUnbilled(t *testing.T) {
+	prev := operation_setting.GetStreamUsageSetting()
+	operation_setting.ReplaceStreamUsageSetting(operation_setting.StreamUsageSetting{Enabled: true})
+	t.Cleanup(func() { operation_setting.ReplaceStreamUsageSetting(prev) })
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{
+		RelayFormat:             types.RelayFormatOpenAIResponses,
+		FinalRequestRelayFormat: types.RelayFormatOpenAIResponses,
+		OriginModelName:         "gpt-5",
+	}
+	payload := []byte(`{"type":"response.failed","response":{"id":"resp_1","object":"response","status":"failed","error":{"code":"server_error","message":"upstream failed"},"usage":{"input_tokens":101,"output_tokens":17,"total_tokens":118}}}`)
+	frame := []byte("event: response.failed\ndata: " + string(payload) + "\n\n")
+
+	prefix, terminal, useSDK := BuildBilledErrorTerminalFrames(c, info, &dto.Usage{}, "none", []byte("event: error\ndata: {}\n\n"), frame, payload, true, false, "upstream_stream_error", "upstream failed")
+	require.Nil(t, prefix)
+	require.False(t, useSDK)
+	_, data := relaycommon.StreamFramePayload(terminal)
+	parsed := gjson.ParseBytes(data)
+	require.Equal(t, "response.failed", parsed.Get("type").String())
+	require.False(t, parsed.Get("response.usage").Exists())
+}
+
+func TestWriteStreamTerminalErrorWithUsageCrossProtocolResponses(t *testing.T) {
+	prev := operation_setting.GetStreamUsageSetting()
+	operation_setting.ReplaceStreamUsageSetting(operation_setting.StreamUsageSetting{Enabled: true})
+	t.Cleanup(func() { operation_setting.ReplaceStreamUsageSetting(prev) })
+
+	for _, billed := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{
+			IsStream:                true,
+			RelayFormat:             types.RelayFormatOpenAIResponses,
+			FinalRequestRelayFormat: types.RelayFormatClaude,
+			OriginModelName:         "claude-test",
+			ChannelMeta:             &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"},
+		}
+		BeginStreamAttempt(c, info)
+		info.StreamSession.ObserveTransport(&http.Response{StatusCode: http.StatusOK}, nil)
+		snap := relaycommon.StreamSnapshot{
+			ErrorFrame: []byte(`data: {"type":"error","error":{"type":"overloaded_error","message":"dial tcp backend.test:8080: i/o timeout"}}` + "\n\n"),
+		}
+		var usage *dto.Usage
+		source := "none"
+		if billed {
+			usage = &dto.Usage{PromptTokens: 12, CompletionTokens: 3, TotalTokens: 15}
+			source = "upstream"
+		}
+		WriteStreamTerminalErrorWithUsage(c, info, snap, usage, source)
+		body := rec.Body.String()
+		require.Equal(t, 1, strings.Count(body, "event: error\n"), body)
+		require.Equal(t, 1, strings.Count(body, "event: response.failed\n"), body)
+		require.Equal(t, 2, strings.Count(body, "Network connection failed or server not responding"), body)
+		require.NotContains(t, body, "backend.test")
+		if billed {
+			require.Contains(t, body, `"total_tokens":15`)
+		} else {
+			require.NotContains(t, body, `"usage"`)
+		}
+	}
+}

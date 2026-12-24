@@ -565,6 +565,160 @@ func IsRelayRequestTimeout(c *gin.Context) bool {
 	return RelayRequestTimeoutKind(c) != ""
 }
 
+// WatchRelayTimeoutCancel cancels a context that has been detached from the
+// client when the timeout controller records an expiry or the live deadline is
+// past the grace window. The deadline is read again on each wake, so a response
+// timer that stops or slides does not leave the original deadline in force.
+// Client disconnect does not cancel. stop releases the watch and does not cancel.
+func WatchRelayTimeoutCancel(c *gin.Context, parent context.Context, cancel context.CancelFunc) (stop func()) {
+	if cancel == nil {
+		return func() {}
+	}
+	value, ok := relayTimeoutControlValue(c)
+	if !ok {
+		return func() {}
+	}
+	control, ok := value.(relayUpstreamControl)
+	if !ok {
+		return func() {}
+	}
+	watch := &relayTimeoutCancelWatch{cancel: cancel, control: control, parent: parent}
+	watch.closer, _ = value.(relayCloseNotifier)
+	watch.start()
+	return watch.stop
+}
+
+// relayTimeoutCancelWatch follows the same deadline rule as relayUpstreamLink,
+// but arms immediately. A detached context is not a child of the request
+// context, so it cannot wait for that context to end before learning that the
+// response timer was stopped or extended.
+type relayTimeoutCancelWatch struct {
+	mu         sync.Mutex
+	cancel     context.CancelFunc
+	control    relayUpstreamControl
+	closer     relayCloseNotifier
+	parent     context.Context
+	timer      *time.Timer
+	stopClose  func() bool
+	stopParent func() bool
+	stopped    bool
+}
+
+func (w *relayTimeoutCancelWatch) start() {
+	w.mu.Lock()
+	if w.parent != nil {
+		w.stopParent = context.AfterFunc(w.parent, w.parentDone)
+	}
+	cancel := w.followLocked()
+	if cancel == nil {
+		cancel = w.watchCloseLocked()
+	}
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (w *relayTimeoutCancelWatch) parentDone() {
+	w.mu.Lock()
+	w.stopParent = nil
+	cancel := w.followLocked()
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (w *relayTimeoutCancelWatch) onTimer() {
+	w.mu.Lock()
+	cancel := w.followLocked()
+	w.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// followLocked reports a cancel func when the controller has expired.
+// The caller invokes it after releasing the watch lock.
+func (w *relayTimeoutCancelWatch) followLocked() context.CancelFunc {
+	if w.stopped {
+		return nil
+	}
+	if w.control.RelayTimeoutKind() != "" {
+		return w.expireLocked()
+	}
+	deadline, ok := w.control.RelayTimeoutDeadline()
+	if !ok {
+		if w.timer != nil {
+			w.timer.Stop()
+		}
+		return nil
+	}
+	if time.Since(deadline) > relayUpstreamDeadlineGrace {
+		return w.expireLocked()
+	}
+	wait := max(time.Until(deadline), relayUpstreamDeadlineRecheck)
+	if w.timer == nil {
+		w.timer = time.AfterFunc(wait, w.onTimer)
+		return nil
+	}
+	w.timer.Reset(wait)
+	return nil
+}
+
+func (w *relayTimeoutCancelWatch) expireLocked() context.CancelFunc {
+	w.stopped = true
+	w.stopTimersLocked()
+	return w.cancel
+}
+
+func (w *relayTimeoutCancelWatch) watchCloseLocked() context.CancelFunc {
+	if w.closer == nil || w.stopped || w.stopClose != nil {
+		return nil
+	}
+	stop, registered := w.closer.AfterRelayClose(w.requestFinished)
+	if !registered {
+		return w.expireLocked()
+	}
+	w.stopClose = stop
+	return nil
+}
+
+func (w *relayTimeoutCancelWatch) requestFinished() {
+	w.mu.Lock()
+	if w.stopped {
+		w.mu.Unlock()
+		return
+	}
+	w.stopped = true
+	w.stopClose = nil
+	w.stopTimersLocked()
+	cancel := w.cancel
+	w.mu.Unlock()
+	cancel()
+}
+
+func (w *relayTimeoutCancelWatch) stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.stopped = true
+	w.stopTimersLocked()
+}
+
+func (w *relayTimeoutCancelWatch) stopTimersLocked() {
+	if w.stopParent != nil {
+		w.stopParent()
+		w.stopParent = nil
+	}
+	if w.stopClose != nil {
+		w.stopClose()
+		w.stopClose = nil
+	}
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+}
+
 // RelayTimeoutKindResponse names the response-timer expiry, as reported by
 // RelayRequestTimeoutKind.
 const RelayTimeoutKindResponse = "response_timeout"
