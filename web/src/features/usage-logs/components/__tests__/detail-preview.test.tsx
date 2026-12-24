@@ -80,9 +80,16 @@ function DetailPreview(props: {
   canUseAdminActions?: boolean
   type?: number
   ids?: Pick<UsageLog, 'request_id' | 'upstream_request_id'>
+  logPatch?: Partial<UsageLog>
 }) {
   const table = useReactTable({
-    data: [{ ...makeLog(props.other, props.type), ...props.ids }],
+    data: [
+      {
+        ...makeLog(props.other, props.type),
+        ...props.ids,
+        ...props.logPatch,
+      },
+    ],
     columns: useCommonLogsColumns(
       props.isAdmin,
       false,
@@ -132,7 +139,8 @@ function renderPreview(
   isAdmin = true,
   type?: number,
   canUseAdminActions?: boolean,
-  ids?: Pick<UsageLog, 'request_id' | 'upstream_request_id'>
+  ids?: Pick<UsageLog, 'request_id' | 'upstream_request_id'>,
+  logPatch?: Partial<UsageLog>
 ) {
   render(
     <I18nextProvider i18n={i18n}>
@@ -143,6 +151,7 @@ function renderPreview(
           type={type}
           canUseAdminActions={canUseAdminActions}
           ids={ids}
+          logPatch={logPatch}
         />
       </QueryClientProvider>
     </I18nextProvider>
@@ -991,3 +1000,21 @@ test.each(['missing schema', 'unsupported expression', 'unknown tier'])(
     )
   }
 )
+
+test('error log preview keeps the original message instead of the replaced one', () => {
+  const preview = renderPreview({}, true, 5, undefined, undefined, {
+    content: 'original upstream error (request id: rid-1)',
+    replaced_content: 'service unavailable (request id: rid-1)',
+  })
+  expect(preview).toHaveTextContent(
+    'original upstream error (request id: rid-1)'
+  )
+  expect(preview).not.toHaveTextContent('service unavailable')
+})
+
+test('ordinary user error log preview shows its content replacement', () => {
+  const preview = renderPreview({}, false, 5, false, undefined, {
+    content: 'service unavailable (request id: rid-1)',
+  })
+  expect(preview).toHaveTextContent('service unavailable (request id: rid-1)')
+})

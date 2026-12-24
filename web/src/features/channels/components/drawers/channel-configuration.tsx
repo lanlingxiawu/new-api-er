@@ -155,7 +155,7 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
       <TabsContent
         value='connection'
         keepMounted
-        className='-m-1 min-h-0 overflow-y-auto overscroll-contain p-1'
+        className='-m-1 min-h-0 overflow-x-hidden overflow-y-auto overscroll-contain p-1'
       >
         <div className='grid min-w-0 items-start gap-6 lg:grid-cols-2'>
           <div className='flex min-w-0 flex-col gap-5'>{props.connection}</div>
@@ -168,7 +168,7 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
       <TabsContent
         value='routing'
         keepMounted
-        className='-m-1 min-h-0 space-y-5 overflow-y-auto overscroll-contain p-1'
+        className='-m-1 min-h-0 space-y-5 overflow-x-hidden overflow-y-auto overscroll-contain p-1'
       >
         {(props.section === 'routing' || visited.has('routing')) &&
           props.routing}
@@ -176,7 +176,7 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
       <TabsContent
         value='request'
         keepMounted
-        className='-m-1 min-h-0 space-y-5 overflow-y-auto overscroll-contain p-1'
+        className='-m-1 min-h-0 space-y-5 overflow-x-hidden overflow-y-auto overscroll-contain p-1'
       >
         {(props.section === 'request' || visited.has('request')) &&
           props.request}
@@ -184,7 +184,7 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
       <TabsContent
         value='other'
         keepMounted
-        className='-m-1 min-h-0 space-y-5 overflow-y-auto overscroll-contain p-1'
+        className='-m-1 min-h-0 space-y-5 overflow-x-hidden overflow-y-auto overscroll-contain p-1'
       >
         {(props.section === 'other' || visited.has('other')) && props.other}
       </TabsContent>

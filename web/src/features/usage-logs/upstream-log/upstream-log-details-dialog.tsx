@@ -57,7 +57,7 @@ export function UpstreamLogDetailsDialog({
     />
   )
 
-  const typeConfig = getLogTypeConfig(item.type)
+  const typeConfig = getLogTypeConfig(item.type, parseLogOther(item.other))
 
   return (
     <Tabs

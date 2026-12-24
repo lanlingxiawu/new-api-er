@@ -62,6 +62,7 @@ export function SecurityFilterBar(props: {
   invalidRange: boolean
   stats?: ReactNode
   actions?: ReactNode
+  canFilterAssignee?: boolean
   onChange: (patch: Partial<SecurityFilters>) => void
   onTextChange: (patch: Partial<SecurityTextFilters>) => void
   onDateChange: (patch: Pick<SecurityFilters, 'start' | 'end'>) => void
@@ -155,16 +156,16 @@ export function SecurityFilterBar(props: {
       />
     </LogsFilterField>
   ) : null
+  const showAssigneeFilter = props.canFilterAssignee ?? true
+  const textFilterFields = [
+    ['ip', 'IP'],
+    ['actor_id', 'Operator ID'],
+    ...(showAssigneeFilter ? ([['assignee_id', 'Assignee ID']] as const) : []),
+  ] as const
   const advancedFilters = (
     <>
       {selects.slice(3)}
-      {(
-        [
-          ['ip', 'IP'],
-          ['actor_id', 'Operator ID'],
-          ['assignee_id', 'Assignee ID'],
-        ] as const
-      ).map(([key, label]) => (
+      {textFilterFields.map(([key, label]) => (
         <LogsFilterField key={key}>
           <LogsFilterInput
             id={`security-${key}`}
@@ -186,7 +187,9 @@ export function SecurityFilterBar(props: {
     props.filters.rule,
     props.filters.severity,
     props.filters.history_scope,
-    ...Object.values(props.textFilters),
+    props.textFilters.ip,
+    props.textFilters.actor_id,
+    showAssigneeFilter ? props.textFilters.assignee_id : '',
   ].filter(Boolean).length
   const filterCount =
     advancedCount +

@@ -381,7 +381,7 @@ export function RelayErrorDisplaySection({
       <div className='space-y-6'>
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Replace the error messages API users receive, so they cannot learn about your upstream providers. Admin and employee logs show that same message only when a replace or edit rule matches. Keep, no match, and the default fallback still show the original. Retries and automatic channel disabling are not affected.'
+            'Replace the error messages API users receive, so they cannot learn about your upstream providers. Admin, root, and employee logs keep the original message in lists and show both the original and the user-facing replacement message in log details when a replace or edit rule matches. Keep, no match, and the default fallback show the original only. Retries and automatic channel disabling are not affected.'
           )}
         </p>
 

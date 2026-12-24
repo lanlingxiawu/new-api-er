@@ -21,6 +21,7 @@ import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
+import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -28,7 +29,6 @@ import {
   FormField,
   FormLabel,
 } from '@/components/ui/form'
-import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { handleServerError } from '@/lib/handle-server-error'
 
@@ -46,6 +46,7 @@ import { useSavePolicy } from './use-save-policy'
 
 const sensitiveSchema = z.object({
   StreamProtocolValidationEnabled: z.boolean().optional(),
+  StreamUsageRecoveryEnabled: z.boolean(),
 })
 
 type SensitiveFormValues = z.infer<typeof sensitiveSchema>
@@ -78,12 +79,15 @@ export function RequestChecksSection({
 
     try {
       if (updates.length > 0) {
+        const optionKeyMap: Partial<Record<string, string>> = {
+          StreamProtocolValidationEnabled:
+            'stream_protocol_validation_setting.enabled',
+          StreamUsageRecoveryEnabled: 'stream_usage_setting.enabled',
+        }
         await updateOption.mutateAsync(
           Object.fromEntries(
             updates.map(([key, value]) => [
-              key === 'StreamProtocolValidationEnabled'
-                ? 'stream_protocol_validation_setting.enabled'
-                : key,
+              optionKeyMap[key] ?? key,
               String(value ?? ''),
             ])
           )
@@ -146,6 +150,31 @@ export function RequestChecksSection({
                   <FormControl>
                     <Switch
                       checked={field.value ?? true}
+                      onCheckedChange={field.onChange}
+                      disabled={!canEdit || form.formState.isSubmitting}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+            <FormField
+              control={form.control}
+              name='StreamUsageRecoveryEnabled'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>
+                      {t('Stream error & disconnect usage recovery')}
+                    </FormLabel>
+                    <FormDescription>
+                      {t(
+                        'When enabled, briefly drains late upstream usage after near-terminal client disconnects and includes billed usage on failed streams that remain connected.'
+                      )}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
                       onCheckedChange={field.onChange}
                       disabled={!canEdit || form.formState.isSubmitting}
                     />

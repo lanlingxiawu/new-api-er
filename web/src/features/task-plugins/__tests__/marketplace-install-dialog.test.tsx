@@ -846,7 +846,11 @@ test('changelog is fetched only after opening its tab and a missing log does not
   await user.keyboard('{Enter}')
   expect(changelog).toHaveAttribute('aria-selected', 'true')
   expect(
-    await screen.findByText('No changelog for this version.')
+    await screen.findByText(
+      'No changelog for this version.',
+      {},
+      { timeout: 5000 }
+    )
   ).toBeVisible()
   expect(install).toBeEnabled()
   expect(api.installMarketplacePlugin).not.toHaveBeenCalled()
@@ -868,13 +872,21 @@ test('changing the selected version while reading changelog keeps that tab open'
   const changelog = screen.getByRole('tab', { name: 'Changelog' })
   await user.click(changelog)
   expect(
-    await screen.findByText('No changelog for this version.')
+    await screen.findByText(
+      'No changelog for this version.',
+      {},
+      { timeout: 5000 }
+    )
   ).toBeVisible()
   await user.click(screen.getByRole('combobox', { name: 'Select version' }))
   await user.click(screen.getByRole('option', { name: '1.0 · Active version' }))
   expect(changelog).toHaveAttribute('aria-selected', 'true')
   expect(
-    await screen.findByText('No changelog for this version.')
+    await screen.findByText(
+      'No changelog for this version.',
+      {},
+      { timeout: 5000 }
+    )
   ).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'Retry' })

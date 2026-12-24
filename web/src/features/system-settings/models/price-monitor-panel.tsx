@@ -114,7 +114,6 @@ import { useSettingsSaveConfirmation } from '../components/settings-save-confirm
 import type {
   PriceMonitorChannelCost,
   PriceMonitorLossKind,
-  PriceMonitorLossLine,
   PriceMonitorMatrixItem,
   PriceMonitorPriceCell,
   PriceMonitorPriceLane,
@@ -577,21 +576,49 @@ function tierLabel(tier: PriceMonitorPriceTier, t: TFunction) {
   return `${variable} ${tier.condition_operator} ${tier.condition_value.toLocaleString()} tokens`
 }
 
-/** 亏损明细一行的名称：分项名，阶梯价前面加阶梯条件。 */
-function lossLineLabel(
-  line: PriceMonitorLossLine,
-  tiers: PriceMonitorPriceTier[] | undefined,
-  t: TFunction
-) {
-  const labels: Record<string, string> = {
-    input: t('Input'),
-    output: t('Output'),
-    price: t('Fixed price'),
+function SummaryMetric({
+  label,
+  value,
+  destructive,
+  onClick,
+}: {
+  label: string
+  value: string | number
+  destructive?: boolean
+  onClick?: () => void
+}) {
+  const content = (
+    <>
+      <span className='text-muted-foreground text-xs'>{label}</span>
+      <span
+        className={cn(
+          'text-sm font-semibold tabular-nums',
+          destructive && 'text-destructive'
+        )}
+      >
+        {value}
+      </span>
+    </>
+  )
+  if (onClick) {
+    return (
+      <Button
+        type='button'
+        variant='ghost'
+        size='xs'
+        aria-label={`${label}: ${value}`}
+        className='hover:bg-muted/60 gap-1.5 px-1 font-normal'
+        onClick={onClick}
+      >
+        {content}
+      </Button>
+    )
   }
-  const name = labels[line.key] ?? laneLabel(line.key, t)
-  const tier = line.tier === undefined ? undefined : tiers?.[line.tier]
-  const base = tier ? `${tierLabel(tier, t)} · ${name}` : name
-  return line.scenario ? `${base} (${line.scenario})` : base
+  return (
+    <div className='inline-flex items-center gap-1.5 px-1 py-0.5 whitespace-nowrap'>
+      {content}
+    </div>
+  )
 }
 
 function PriceCell({
@@ -605,9 +632,12 @@ function PriceCell({
   const lossKinds = price?.loss_kinds ?? []
   const formatRatio = (value?: number) =>
     value === undefined ? '—' : Number(value.toFixed(4)).toString()
-  const lossLines = lossKinds.includes('measured')
-    ? (price?.loss_lines ?? [])
-    : []
+  const partialReason =
+    price?.comparison_reason === 'normalization_semantics_unknown'
+      ? t(
+          'Token normalization differs or is unknown; compare cache and media scenarios'
+        )
+      : undefined
   return (
     <div className='space-y-1.5'>
       {/*
@@ -623,14 +653,9 @@ function PriceCell({
         <Badge variant='outline'>{t('Scenario comparison required')}</Badge>
       )}
       {price?.comparison_status === 'partial' && (
-        <Badge variant='outline'>{t('Partially compared')}</Badge>
-      )}
-      {price?.comparison_reason === 'normalization_semantics_unknown' && (
-        <p className='text-muted-foreground text-xs'>
-          {t(
-            'Token normalization differs or is unknown; compare cache and media scenarios'
-          )}
-        </p>
+        <Badge variant='outline' title={partialReason}>
+          {t('Partially compared')}
+        </Badge>
       )}
       <div className='flex flex-wrap gap-1'>
         {price?.highest && (
@@ -643,25 +668,6 @@ function PriceCell({
           <Badge variant='destructive'>{t('Configured loss')}</Badge>
         )}
       </div>
-      {lossLines.length > 0 && (
-        <div className='text-muted-foreground space-y-0.5 text-xs'>
-          <p>{t('Upstream cost / our lowest price')}</p>
-          {lossLines.map((line) => (
-            <div
-              key={`${line.tier ?? ''}:${line.key}:${line.scenario ?? ''}`}
-              className='flex justify-between gap-2'
-            >
-              <span>{lossLineLabel(line, price?.tiers, t)}</span>
-              <span className='text-destructive whitespace-nowrap'>
-                {formatPrice(line.cost)} / {formatPrice(line.sell)}
-              </span>
-            </div>
-          ))}
-          {price?.upstream_factor === undefined && (
-            <p>{t('Upstream group ratio unknown; list price used')}</p>
-          )}
-        </div>
-      )}
       {lossKinds.includes('configured') && (
         <p className='text-muted-foreground text-xs'>
           {t('Cost ratio {{cost}} is above the lowest group ratio {{sell}}', {
@@ -1461,147 +1467,113 @@ export function PriceMonitorPanel({
           </Button>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content className='flex flex-col'>
-          <div className='flex h-full min-h-0 max-w-full min-w-0 flex-col gap-3'>
-            <div
-              className={cn(
-                'grid min-w-0 gap-3 md:grid-cols-2',
-                hasModelsDev
-                  ? 'xl:grid-cols-5 2xl:grid-cols-10'
-                  : 'xl:grid-cols-4 2xl:grid-cols-8'
-              )}
-            >
-              <div className='rounded-lg border p-3'>
-                <p className='text-muted-foreground text-sm'>
-                  {t('Last checked')}
-                </p>
-                <p className='mt-1 font-medium'>
-                  {snapshot?.checked_at
-                    ? new Date(snapshot.checked_at * 1000).toLocaleString()
-                    : t('Not checked yet')}
-                </p>
-              </div>
-              {hasModelsDev && (
-                <div className='rounded-lg border p-3'>
-                  <p className='text-muted-foreground text-sm'>
-                    {t('Platform vs models.dev')}
-                  </p>
-                  <p className='mt-1 text-xl font-semibold'>
-                    {snapshot?.comparison_model_counts?.platform_models_dev ??
-                      0}
-                  </p>
-                </div>
-              )}
-              <div className='rounded-lg border p-3'>
-                <p className='text-muted-foreground text-sm'>
-                  {t('Platform vs official models')}
-                </p>
-                <p className='mt-1 text-xl font-semibold'>
-                  {snapshot?.comparison_model_counts?.platform_official ?? 0}
-                </p>
-              </div>
-              <div className='rounded-lg border p-3'>
-                <p className='text-muted-foreground text-sm'>
-                  {t('Platform vs channel models')}
-                </p>
-                <p className='mt-1 text-xl font-semibold'>
-                  {snapshot?.comparison_model_counts?.platform_channel ?? 0}
-                </p>
-              </div>
-              {hasModelsDev && (
-                <div className='rounded-lg border p-3'>
-                  <p className='text-muted-foreground text-sm'>
-                    {t('Channel vs models.dev')}
-                  </p>
-                  <p className='mt-1 text-xl font-semibold'>
-                    {snapshot?.comparison_model_counts?.channel_models_dev ?? 0}
-                  </p>
-                </div>
-              )}
-              <div className='rounded-lg border p-3'>
-                <p className='text-muted-foreground text-sm'>
-                  {t('Channel vs official models')}
-                </p>
-                <p className='mt-1 text-xl font-semibold'>
-                  {snapshot?.comparison_model_counts?.channel_official ?? 0}
-                </p>
-              </div>
-              <div className='rounded-lg border p-3'>
-                <p className='text-muted-foreground text-sm'>
-                  {t('Models at a loss')}
-                </p>
-                <p className='text-destructive mt-1 text-xl font-semibold'>
-                  {snapshot?.comparison_model_counts?.loss_risk ?? 0}
-                </p>
-              </div>
-              <button
-                type='button'
-                className='hover:bg-muted/50 rounded-lg border p-3 text-left transition-colors'
-                onClick={() => openCostView()}
+          <div className='flex h-full min-h-0 max-w-full min-w-0 flex-col gap-2'>
+            <div className='rounded-lg border px-3 py-2'>
+              <div
+                data-slot='price-monitor-summary'
+                className='flex flex-wrap items-center gap-x-4 gap-y-1'
               >
-                <p className='text-muted-foreground text-sm'>
-                  {t('Channels with a cost ratio mismatch')}
-                </p>
-                <p
-                  className={cn(
-                    'mt-1 text-xl font-semibold',
+                <SummaryMetric
+                  label={t('Last checked')}
+                  value={
+                    snapshot?.checked_at
+                      ? new Date(snapshot.checked_at * 1000).toLocaleString()
+                      : t('Not checked yet')
+                  }
+                />
+                {hasModelsDev && (
+                  <SummaryMetric
+                    label={t('Platform vs models.dev')}
+                    value={
+                      snapshot?.comparison_model_counts?.platform_models_dev ??
+                      0
+                    }
+                  />
+                )}
+                <SummaryMetric
+                  label={t('Platform vs official models')}
+                  value={
+                    snapshot?.comparison_model_counts?.platform_official ?? 0
+                  }
+                />
+                <SummaryMetric
+                  label={t('Platform vs channel models')}
+                  value={
+                    snapshot?.comparison_model_counts?.platform_channel ?? 0
+                  }
+                />
+                {hasModelsDev && (
+                  <SummaryMetric
+                    label={t('Channel vs models.dev')}
+                    value={
+                      snapshot?.comparison_model_counts?.channel_models_dev ?? 0
+                    }
+                  />
+                )}
+                <SummaryMetric
+                  label={t('Channel vs official models')}
+                  value={
+                    snapshot?.comparison_model_counts?.channel_official ?? 0
+                  }
+                />
+                <SummaryMetric
+                  label={t('Models at a loss')}
+                  value={snapshot?.comparison_model_counts?.loss_risk ?? 0}
+                  destructive
+                />
+                <SummaryMetric
+                  label={t('Channels with a cost ratio mismatch')}
+                  value={
+                    costMismatchCount ??
+                    snapshot?.comparison_model_counts?.cost_ratio_mismatch ??
+                    0
+                  }
+                  destructive={
                     (costMismatchCount ??
                       snapshot?.comparison_model_counts?.cost_ratio_mismatch ??
-                      0) > 0 && 'text-destructive'
-                  )}
-                >
-                  {costMismatchCount ??
-                    snapshot?.comparison_model_counts?.cost_ratio_mismatch ??
-                    0}
-                </p>
-              </button>
-              <div className='rounded-lg border p-3'>
-                <p className='text-muted-foreground text-sm'>
-                  {t('Models priced above platform')}
-                </p>
-                <p className='mt-1 text-xl font-semibold'>
-                  {snapshot?.comparison_model_counts?.above_platform ?? 0}
-                </p>
+                      0) > 0
+                  }
+                  onClick={() => openCostView()}
+                />
+                <SummaryMetric
+                  label={t('Models priced above platform')}
+                  value={snapshot?.comparison_model_counts?.above_platform ?? 0}
+                />
+                <SummaryMetric
+                  label={t('Scenario comparison required')}
+                  value={snapshot?.comparison_model_counts?.needs_review ?? 0}
+                  onClick={() => {
+                    setPage(1)
+                    setFilters((current) => ({
+                      ...current,
+                      comparison: 'needs_review',
+                    }))
+                  }}
+                />
+                <SummaryMetric
+                  label={t('Pricing sources')}
+                  value={
+                    snapshot
+                      ? `${snapshot.source_ok}/${snapshot.source_total}`
+                      : '—'
+                  }
+                />
               </div>
-              <button
-                type='button'
-                className='hover:bg-muted/50 rounded-lg border p-3 text-left transition-colors'
-                onClick={() => {
-                  setPage(1)
-                  setFilters((current) => ({
-                    ...current,
-                    comparison: 'needs_review',
-                  }))
-                }}
-              >
-                <p className='text-muted-foreground text-sm'>
-                  {t('Scenario comparison required')}
-                </p>
-                <p className='mt-1 text-xl font-semibold'>
-                  {snapshot?.comparison_model_counts?.needs_review ?? 0}
-                </p>
-              </button>
-              <div className='rounded-lg border p-3'>
-                <p className='text-muted-foreground text-sm'>
-                  {t('Pricing sources')}
-                </p>
-                <p className='mt-1 font-medium'>
-                  {snapshot
-                    ? `${snapshot.source_ok}/${snapshot.source_total}`
-                    : '—'}
-                </p>
-              </div>
-            </div>
 
-            {status?.last_attempt_error && (
-              <p className='text-destructive text-sm'>
-                {t('Last check failed. See the logs and retry.')}
-              </p>
-            )}
+              {status?.last_attempt_error && (
+                <p className='text-destructive mt-1.5 text-xs'>
+                  {t('Last check failed. See the logs and retry.')}
+                </p>
+              )}
 
-            <div className='rounded-lg border p-3'>
-              <div className='grid gap-3 lg:grid-cols-[minmax(18rem,1.15fr)_minmax(18rem,1fr)_auto] lg:items-end'>
-                <div className='grid min-w-0 gap-2'>
-                  <Label htmlFor='price-monitor-model-filter'>
+              <Separator className='my-2' />
+
+              <div className='grid gap-2 lg:grid-cols-[minmax(18rem,1.15fr)_minmax(18rem,1fr)_auto] lg:items-end'>
+                <div className='grid min-w-0 gap-1'>
+                  <Label
+                    htmlFor='price-monitor-model-filter'
+                    className='text-xs'
+                  >
                     {t('Model filter')}
                   </Label>
                   <ModelFilterCombobox
@@ -1612,8 +1584,8 @@ export function PriceMonitorPanel({
                     t={t}
                   />
                 </div>
-                <div className='grid min-w-0 gap-2'>
-                  <Label>{t('Displayed channels')}</Label>
+                <div className='grid min-w-0 gap-1'>
+                  <Label className='text-xs'>{t('Displayed channels')}</Label>
                   <SourceColumnPicker
                     headers={results?.available_source_headers ?? []}
                     value={filters.sourceKeys}
@@ -1654,7 +1626,7 @@ export function PriceMonitorPanel({
                   </Button>
                 </div>
               </div>
-              <div className='mt-3 flex min-h-8 flex-wrap items-center gap-2'>
+              <div className='mt-2 flex min-h-8 flex-wrap items-center gap-2'>
                 <ToggleGroup
                   value={
                     visiblePrimaryComparisonFilters.some(
@@ -1731,7 +1703,7 @@ export function PriceMonitorPanel({
                     </SelectGroup>
                   </SelectContent>
                 </Select>
-                <p className='text-muted-foreground ml-auto text-sm'>
+                <p className='text-muted-foreground ml-auto text-xs'>
                   {t('USD per 1M tokens')}
                 </p>
               </div>

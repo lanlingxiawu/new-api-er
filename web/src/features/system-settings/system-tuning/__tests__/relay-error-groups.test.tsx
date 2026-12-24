@@ -131,10 +131,12 @@ function workspace(initial = settings, canEdit = true, groupsAvailable = true) {
   }
 }
 
-it('explains that privileged logs follow replace and edit rules only', async () => {
+it('explains that privileged logs keep originals and show both messages in details', async () => {
   workspace()
   expect(
-    await screen.findByText(/only when a replace or edit rule matches/)
+    await screen.findByText(
+      /keep the original message in lists and show both the original and the user-facing replacement message in log details/
+    )
   ).toBeInTheDocument()
   expect(screen.getByText(/you can find that log/)).toBeInTheDocument()
   expect(

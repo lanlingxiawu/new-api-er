@@ -334,7 +334,7 @@ export const channelFormSchema = z
     // The bound plugin's channel settings (type 62, stored in settings JSON)
     plugin_config: z.record(z.string(), z.unknown()).optional(),
     // Switches of the bound plugin's relay routes that differ from their
-    // defaults (type 61, stored in settings JSON)
+    // defaults (type 62, stored in settings JSON)
     plugin_routes: z.record(z.string(), z.boolean()).optional(),
     // Their values as typed, null until edited (not sent to backend)
     plugin_config_draft: z

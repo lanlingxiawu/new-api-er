@@ -34,6 +34,14 @@ it('combines a customer selected from the real dropdown with status, then clears
   const customer = screen.getByRole('combobox', { name: 'Customer' })
   await user.click(customer)
   await user.type(customer, 'Alice')
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      'get',
+      expect.stringContaining('keyword=Alice'),
+      undefined,
+      expect.anything()
+    )
+  )
   await user.click(
     await screen.findByRole('option', { name: 'Alice Customer' })
   )
@@ -80,6 +88,14 @@ it('merges creator account and ID into one searchable selector and clears legacy
   const creator = screen.getByRole('combobox', { name: 'Creator' })
   await user.click(creator)
   await user.type(creator, '42')
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      'get',
+      expect.stringContaining('keyword=42'),
+      undefined,
+      expect.anything()
+    )
+  )
   await user.click(
     await screen.findByRole('option', { name: 'alice · Alice · #42' })
   )

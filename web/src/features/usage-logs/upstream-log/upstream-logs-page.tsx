@@ -68,6 +68,7 @@ import {
   LogsFilterToolbar,
 } from '../components/logs-filter-toolbar'
 import { LOG_TYPE_ALL_VALUE } from '../constants'
+import { parseLogOther } from '../lib/format'
 import { getDefaultTimeRange, getLogTypeConfig } from '../lib/utils'
 import type {
   UpstreamLogChannelOption,
@@ -192,7 +193,7 @@ function UpstreamLogsMobileList({
   return (
     <div className='border-border/50 bg-card overflow-hidden rounded-lg border'>
       {items.map((item) => {
-        const typeConfig = getLogTypeConfig(item.type)
+        const typeConfig = getLogTypeConfig(item.type, parseLogOther(item.other))
         return (
           <article
             key={`${item.id}-${item.request_id}`}
@@ -526,7 +527,10 @@ function UpstreamLogsWorkspace({
           <DataTableColumnHeader column={column} title={t('Type')} />
         ),
         cell: ({ row }) => {
-          const config = getLogTypeConfig(row.original.type)
+          const config = getLogTypeConfig(
+            row.original.type,
+            parseLogOther(row.original.other)
+          )
           return (
             <StatusBadge
               label={t(config.label)}

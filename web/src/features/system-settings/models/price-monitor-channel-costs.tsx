@@ -77,6 +77,9 @@ function ratioReasonText(reason: PriceMonitorRatioReason, t: TFunction) {
     sub2api_no_group: t(
       'The key has no group on sub2api, or its group is unavailable'
     ),
+    challenge: t(
+      'The upstream requires human verification. Complete it manually; no cost or channel status was changed.'
+    ),
   }
   return texts[reason] ?? reason
 }
@@ -237,10 +240,25 @@ export function PriceMonitorChannelCosts({
                       </span>
                       {cost.peak_multiplier !== undefined && (
                         <span className='text-muted-foreground block text-xs'>
-                          {t('Peak {{window}} ×{{multiplier}}', {
-                            window: cost.peak_window ?? '',
-                            multiplier: formatCostFactor(cost.peak_multiplier),
-                          })}
+                          {cost.effective_upstream_ratio !== undefined
+                            ? t(
+                                'Peak {{window}} ×{{multiplier}} (break-even {{effective}})',
+                                {
+                                  window: cost.peak_window ?? '',
+                                  multiplier: formatCostFactor(
+                                    cost.peak_multiplier
+                                  ),
+                                  effective: formatCostFactor(
+                                    cost.effective_upstream_ratio
+                                  ),
+                                }
+                              )
+                            : t('Peak {{window}} ×{{multiplier}}', {
+                                window: cost.peak_window ?? '',
+                                multiplier: formatCostFactor(
+                                  cost.peak_multiplier
+                                ),
+                              })}
                         </span>
                       )}
                       {cost.reason && (

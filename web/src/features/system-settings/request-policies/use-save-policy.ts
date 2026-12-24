@@ -39,7 +39,8 @@ export function useSavePolicy(
       const groups = new Map<
         | 'probe_routing_setting'
         | 'channel_daily_limit_setting'
-        | 'stream_protocol_validation_setting',
+        | 'stream_protocol_validation_setting'
+        | 'stream_usage_setting',
         Record<string, string>
       >()
       for (const [key, value] of Object.entries(options)) {
@@ -47,7 +48,8 @@ export function useSavePolicy(
         if (
           module !== 'probe_routing_setting' &&
           module !== 'channel_daily_limit_setting' &&
-          module !== 'stream_protocol_validation_setting'
+          module !== 'stream_protocol_validation_setting' &&
+          module !== 'stream_usage_setting'
         ) {
           continue
         }

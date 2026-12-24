@@ -34,7 +34,6 @@ import {
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { RequestPluginAdminSteps, RequestPluginRecord } from '../request-plugin-record'
 import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import { Label } from '@/components/ui/label'
@@ -42,7 +41,10 @@ import { DynamicPricingBreakdown } from '@/features/pricing/components/dynamic-p
 import { usePricingData } from '@/features/pricing/hooks/use-pricing-data'
 import { BILLING_PRICING_VARS } from '@/features/pricing/lib/billing-expr'
 import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
-import { getCachePriceLabels, getCachePricingMode } from '@/features/pricing/lib/cache-pricing'
+import {
+  getCachePriceLabels,
+  getCachePricingMode,
+} from '@/features/pricing/lib/cache-pricing'
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useIsAdmin } from '@/hooks/use-admin'
@@ -94,6 +96,10 @@ import {
 } from '../../types'
 import { ResponseModelDetails } from '../model-badge'
 import { PluginAuthorLink } from '../plugin-author-link'
+import {
+  RequestPluginAdminSteps,
+  RequestPluginRecord,
+} from '../request-plugin-record'
 import {
   isLogDetailSectionRow,
   type LogDetailSection,
@@ -512,9 +518,7 @@ function BillingBreakdown(props: {
       other.cache_creation_ratio !== 1
     ) {
       rows.push({
-        label: hasCacheWrite12h
-          ? t('Cache Write (30m)')
-          : t('Cache Creation'),
+        label: hasCacheWrite12h ? t('Cache Write (30m)') : t('Cache Creation'),
         value: `${fmtPrice(baseInputUSD * other.cache_creation_ratio)}/M`,
         metric: 'price.cache_write',
       })
@@ -687,8 +691,13 @@ function TokenBreakdown(props: {
 
   const promptTokens = log.prompt_tokens || 0
   const completionTokens = log.completion_tokens || 0
-  const compiled = compileBillingExpression(decodeBillingExprB64(other.expr_b64))
-  const cacheMode = getCachePricingMode(compiled.status === 'ready' ? compiled.variables : [], log.model_name)
+  const compiled = compileBillingExpression(
+    decodeBillingExprB64(other.expr_b64)
+  )
+  const cacheMode = getCachePricingMode(
+    compiled.status === 'ready' ? compiled.variables : [],
+    log.model_name
+  )
   const cacheRead = other.cache_tokens || 0
   const cacheWrite = other.cache_creation_tokens || 0
   const cacheWrite5m = other.cache_creation_tokens_5m || 0
@@ -820,7 +829,7 @@ function TokenBreakdown(props: {
             return (
               <DetailRow
                 key={variable.key}
-                label={t(getCachePriceLabels(variable,cacheMode).shortLabel)}
+                label={t(getCachePriceLabels(variable, cacheMode).shortLabel)}
                 value={count.toLocaleString()}
                 mono
               />
@@ -829,6 +838,35 @@ function TokenBreakdown(props: {
         </div>
       )}
     </DetailSection>
+  )
+}
+
+function LogMessageBlock(props: { label?: string; value: string }) {
+  const { t } = useTranslation()
+  return (
+    <div className='space-y-1'>
+      {props.label && (
+        <Label className='text-muted-foreground text-[11px] font-medium'>
+          {props.label}
+        </Label>
+      )}
+      <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>
+        <CopyButton
+          value={props.value}
+          variant='outline'
+          size='icon'
+          className='absolute top-2 right-2'
+          aria-label={
+            props.label
+              ? t('Copy {{field}}', { field: props.label })
+              : undefined
+          }
+        />
+        <p className='min-w-0 pr-11 text-xs leading-relaxed break-all whitespace-pre-wrap sm:wrap-break-word'>
+          {props.value}
+        </p>
+      </div>
+    </div>
   )
 }
 
@@ -956,6 +994,7 @@ export function LogDetailBody(props: LogDetailBodyProps) {
     renderLogContent(other, t) ??
     props.log.content ??
     ''
+  const replacedContent = props.log.replaced_content ?? ''
   const auditRoute = isManage && props.isAdmin ? other?.audit_info : undefined
   // Channel update records which fields changed (stable field tokens); render
   // them with their localized labels for admins.
@@ -1942,7 +1981,10 @@ export function LogDetailBody(props: LogDetailBodyProps) {
       <CompareCell row='requestPlugins' column={col} section={props.section}>
         {other?.request_plugins?.length ? (
           <DetailSection label={t('Request processing')}>
-            <RequestPluginRecord items={other.request_plugins} loadIcons={props.isRoot} />
+            <RequestPluginRecord
+              items={other.request_plugins}
+              loadIcons={props.isRoot}
+            />
           </DetailSection>
         ) : null}
         {props.isAdmin && adminInfo?.request_plugins?.length ? (
@@ -1985,20 +2027,25 @@ export function LogDetailBody(props: LogDetailBodyProps) {
 
       {/* Content */}
       <CompareCell row='content' column={col} section={props.section}>
-        {details && (
+        {(details || replacedContent) && (
           <div className='space-y-1.5'>
             <Label className='text-xs font-semibold'>{t('Content')}</Label>
-            <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>
-              <CopyButton
-                value={details}
-                variant='outline'
-                size='icon'
-                className='absolute top-2 right-2'
-              />
-              <p className='min-w-0 pr-11 text-xs leading-relaxed break-all whitespace-pre-wrap sm:wrap-break-word'>
-                {details}
-              </p>
-            </div>
+            {replacedContent ? (
+              <div className='space-y-2'>
+                {details && (
+                  <LogMessageBlock
+                    label={t('Original message')}
+                    value={details}
+                  />
+                )}
+                <LogMessageBlock
+                  label={t('User-facing message')}
+                  value={replacedContent}
+                />
+              </div>
+            ) : (
+              details && <LogMessageBlock value={details} />
+            )}
           </div>
         )}
       </CompareCell>

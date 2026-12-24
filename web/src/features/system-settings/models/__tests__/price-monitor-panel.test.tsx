@@ -351,7 +351,10 @@ test('does not paint scenario_only tiers red, shows dynamic loss scenario tag an
   expect(within(row).getByText('$3').closest('.bg-destructive\\/10')).toBeNull()
   expect(within(row).getByText('Scenario comparison required')).toBeVisible()
   expect(within(row).getByText('Measured loss')).toBeVisible()
-  expect(within(row).getByText('Input (×0.5)')).toBeVisible()
+  expect(
+    within(row).queryByText('Upstream cost / our lowest price')
+  ).not.toBeInTheDocument()
+  expect(within(row).queryByText('Input (×0.5)')).not.toBeInTheDocument()
 
   // Clicking the needs_review summary card switches the comparison filter.
   const reviewCard = screen.getByRole('button', {
@@ -363,6 +366,148 @@ test('does not paint scenario_only tiers red, shows dynamic loss scenario tag an
       expect.objectContaining({ comparison: 'needs_review' })
     )
   )
+
+  view.unmount()
+  client.clear()
+})
+
+test('renders summary metrics as an inline strip and keeps partial-comparison explanation in the badge title', async () => {
+  vi.spyOn(api, 'getPriceMonitorStatus').mockResolvedValue({
+    success: true,
+    message: '',
+    data: {
+      config: {
+        enabled: true,
+        interval_minutes: 360,
+        timeout_seconds: 10,
+        include_official: true,
+        include_models_dev: false,
+        model_whitelist: '',
+        custom_endpoints: {},
+      },
+      snapshot: {
+        checked_at: 1,
+        status: 'success',
+        source_total: 2,
+        source_ok: 2,
+        source_err: 0,
+        model_count: 1,
+        item_count: 1,
+        comparison_model_counts: {
+          platform_official: 4,
+          platform_models_dev: 0,
+          platform_channel: 5,
+          channel_official: 6,
+          channel_models_dev: 0,
+          above_platform: 7,
+          loss_risk: 8,
+          needs_review: 9,
+          cost_ratio_mismatch: 2,
+        },
+        access_password: '',
+        password_expire_at: 0,
+      },
+      running: false,
+      last_attempt_at: 1,
+      last_attempt_error: '',
+      storage_scope: 'local',
+      is_master: true,
+      pricing_version: 1,
+    },
+  })
+  vi.spyOn(api, 'getPriceMonitorChannelCosts').mockResolvedValue({
+    success: true,
+    message: '',
+    data: {
+      checked_at: 1,
+      items: [
+        {
+          channel_id: 1,
+          source_key: 'c(1)',
+          channel_name: 'Channel A',
+          cost_ratio: 2,
+          cost_ratio_configured: true,
+          upstream_ratio: 1,
+          status: 'cost_high',
+        },
+      ],
+    },
+  })
+  const headers = [
+    { key: 'platform', name: 'Platform', type: 'platform' as const },
+    { key: 'ch-1', name: 'Channel A', type: 'channel' as const, channel_id: 1 },
+  ]
+  vi.spyOn(api, 'getPriceMonitorResults').mockResolvedValue({
+    success: true,
+    message: '',
+    data: {
+      checked_at: 1,
+      total: 1,
+      page: 1,
+      page_size: 20,
+      source_headers: headers,
+      available_source_headers: headers,
+      available_models: ['partial-model'],
+      applied_filters: { source_keys: [], comparison: 'all' },
+      items: [
+        {
+          model: 'partial-model',
+          prices: {
+            platform: { mode: 'per_token', input: 1, output: 2 },
+            'ch-1': {
+              mode: 'per_token',
+              input: 1,
+              output: 2,
+              comparison_status: 'partial',
+              comparison_reason: 'normalization_semantics_unknown',
+              loss_kinds: ['measured'],
+              loss_lines: [{ key: 'input', cost: 2, sell: 1 }],
+            },
+          },
+        },
+      ],
+    },
+  })
+
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <SettingsSaveConfirmationProvider>
+        <PriceMonitorPanel
+          canEdit={false}
+          canRepairPricing={false}
+          canEditCostRatio={false}
+        />
+      </SettingsSaveConfirmationProvider>
+    </QueryClientProvider>
+  )
+
+  await screen.findByRole('cell', { name: 'partial-model' })
+  const summary = document.querySelector("[data-slot='price-monitor-summary']")
+  assert(summary)
+  expect(summary).toHaveClass('flex', 'flex-wrap')
+  expect(summary).not.toHaveClass('grid')
+  expect(screen.getByText('Models at a loss')).toBeVisible()
+  expect(screen.getByText('Channels with a cost ratio mismatch')).toBeVisible()
+  expect(screen.getByText('Pricing sources')).toBeVisible()
+
+  const row = screen.getByRole('cell', { name: 'partial-model' }).closest('tr')
+  assert(row)
+  const partialBadge = within(row).getByText('Partially compared')
+  expect(partialBadge).toBeVisible()
+  expect(partialBadge).toHaveAttribute(
+    'title',
+    'Token normalization differs or is unknown; compare cache and media scenarios'
+  )
+  expect(within(row).getByText('Measured loss')).toBeVisible()
+  expect(
+    within(row).queryByText('Upstream cost / our lowest price')
+  ).not.toBeInTheDocument()
+  expect(
+    within(row).queryByText('Upstream group ratio unknown; list price used')
+  ).not.toBeInTheDocument()
 
   view.unmount()
   client.clear()

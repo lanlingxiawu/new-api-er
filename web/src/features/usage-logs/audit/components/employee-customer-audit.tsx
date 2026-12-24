@@ -157,13 +157,14 @@ function CustomerSelect(props: {
       }
       filter={null}
     >
-      <div ref={anchor}>
+      <div ref={anchor} className='w-full min-w-0'>
         <ComboboxInput
           aria-label={t('Customer')}
           triggerAriaLabel={t('Customer')}
           showClear={!!props.value}
           clearAriaLabel={t('Clear selection')}
           placeholder={t('Customer ID / Account name / Remark')}
+          className='h-8 w-full'
         />
       </div>
       <ComboboxContent anchor={anchor}>

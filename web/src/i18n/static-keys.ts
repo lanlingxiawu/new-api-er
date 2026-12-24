@@ -81,6 +81,8 @@ export const STATIC_I18N_KEYS = [
   'View employee IDs, names, and status for assignment. Requires the Users and Employees menus.',
   'Allow usage statistics',
   'View site-wide or individual user usage statistics for up to 30 days. Requires the Users menu.',
+  'Allow user channel exclusions',
+  "Replace one user's excluded channel list without per-operation verification. Requires the Users and Channels menus.",
   'Allow verified top-up reconciliation',
   'Check one order with the payment provider and credit it only after payment is confirmed. Requires the Users menu.',
   'Enable or disable your own channels and manage their key status. Channel tests and balance refresh are not available to tokens.',

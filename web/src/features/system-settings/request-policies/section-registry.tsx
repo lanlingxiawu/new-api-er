@@ -48,6 +48,7 @@ const POLICY_SECTIONS = [
               ? undefined
               : settings['stream_protocol_validation_setting.enabled'] ===
                 'true',
+          StreamUsageRecoveryEnabled: settings['stream_usage_setting.enabled'],
         }}
         legacyValue={settings['claude_stream_validation_setting.enabled']}
       />

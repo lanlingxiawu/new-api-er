@@ -60,6 +60,7 @@ afterEach(() => vi.restoreAllMocks())
 
 /** The body a PUT sends over the wire: undefined fields are left out. */
 function sentBody(put: { mock: { calls: unknown[][] } }): unknown {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- JSON serialization intentionally drops undefined keys
   return JSON.parse(JSON.stringify(put.mock.calls[0][1]))
 }
 

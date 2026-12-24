@@ -379,7 +379,7 @@ describe('date-based cleanup', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
   })
   it.each(['ledger', 'commission'] as const)(
-    'previews %s cleanup at three days before requiring confirmation',
+    'previews %s cleanup with a recent cutoff after showing the safe default',
     async (kind) => {
       vi.spyOn(Date, 'now').mockReturnValue(
         new Date('2026-11-21T12:00:00Z').getTime()
@@ -388,6 +388,17 @@ describe('date-based cleanup', () => {
       expect(screen.getByLabelText('Cleanup date')).toHaveValue(
         '2026-11-18T12:00'
       )
+      expect(
+        screen.getByText(
+          'Balances, totals and manual adjustments are kept. Deleted details cannot be restored or exported.'
+        )
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByText(/Keep at least the latest 3 days/)
+      ).not.toBeInTheDocument()
+      fireEvent.change(screen.getByLabelText('Cleanup date'), {
+        target: { value: '2026-11-20T12:00' },
+      })
       const button = screen.getByRole('button', { name: 'Preview cleanup' })
       await waitFor(() =>
         expect((button as HTMLButtonElement).disabled).toBe(false)
@@ -396,7 +407,7 @@ describe('date-based cleanup', () => {
       await screen.findByText('12 records match this cleanup.')
       expect(api.preview).toHaveBeenCalledWith(
         kind,
-        new Date('2026-11-18T12:00:00Z').getTime() / 1000
+        new Date('2026-11-20T12:00:00Z').getTime() / 1000
       )
       expect(api.direct).not.toHaveBeenCalled()
       expect(api.start).not.toHaveBeenCalled()

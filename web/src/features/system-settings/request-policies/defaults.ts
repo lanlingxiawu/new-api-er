@@ -39,6 +39,7 @@ export type HealthSettings = {
 export type FilteringSettings = {
   'claude_stream_validation_setting.enabled': boolean
   'stream_protocol_validation_setting.enabled': string
+  'stream_usage_setting.enabled': boolean
 }
 export type RequestPolicySettings = RetrySettings &
   HealthSettings &
@@ -53,6 +54,7 @@ export type RequestPolicySettings = RetrySettings &
 export const defaultRequestPolicySettings: RequestPolicySettings = {
   'claude_stream_validation_setting.enabled': true,
   'stream_protocol_validation_setting.enabled': 'null',
+  'stream_usage_setting.enabled': false,
   'probe_routing_setting.max_input_chars': 128,
   'channel_daily_limit_setting.enabled': true,
   'channel_daily_limit_setting.timezone': 'Asia/Shanghai',

@@ -254,6 +254,7 @@ export type PriceMonitorRatioReason =
   | 'unsupported_channel'
   | 'sub2api_unsupported'
   | 'sub2api_no_group'
+  | 'challenge'
 
 /** 一个渠道的成本系数核对结果。 */
 export type PriceMonitorChannelCost = {
@@ -264,13 +265,15 @@ export type PriceMonitorChannelCost = {
   /** 多把密钥分属不同分组时列出全部，upstream_group 是倍率最高的那个。 */
   upstream_groups?: string[]
   upstream_ratio?: number
+  /** sub2api 高峰倍率 > 1 时的最坏倍率，用于亏损判定与保本下限；与 upstream_ratio 相同或无高峰时为空。 */
+  effective_upstream_ratio?: number
   ratio_source?: 'official' | 'log' | 'sub2api'
   observed_at?: number
   attempted_at?: number
   reason?: PriceMonitorRatioReason
   /** 识别出的上游网关。 */
   upstream_kind?: 'new-api' | 'sub2api'
-  /** sub2api 分组的高峰倍率与时段。高峰倍率大于 1 时 upstream_ratio 已按高峰倍率计（最坏情况）。 */
+  /** sub2api 分组的高峰倍率与时段。核对按基础倍率 upstream_ratio，保本与亏损按 effective_upstream_ratio。 */
   peak_multiplier?: number
   peak_window?: string
   cost_ratio: number
@@ -322,6 +325,7 @@ export type UpdateOptionGroupRequest = {
   group_retry_times?: string
   module:
     | 'stream_protocol_validation_setting'
+    | 'stream_usage_setting'
     | 'performance_setting'
     | 'group_retry_status_setting'
     | 'group_retry_policy'

@@ -136,7 +136,7 @@ export function DataCleanupControl(props: { kind: CleanupKind }) {
           'Only error usage logs are deleted. Consumption and audit logs are kept. Keep at least the latest 24 hours.'
         )
       : t(
-          'Balances, totals and manual adjustments are kept. Deleted details cannot be restored or exported. Keep at least the latest 3 days.'
+          'Balances, totals and manual adjustments are kept. Deleted details cannot be restored or exported.'
         )
   let countText = ''
   const preview = confirmation?.run

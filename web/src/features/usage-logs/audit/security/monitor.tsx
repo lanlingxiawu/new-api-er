@@ -124,6 +124,9 @@ export function SecurityMonitor(props: {
       filters.end < filters.start ||
       filters.end - filters.start > 31 * 86400)
   const params: Record<string, unknown> = { ...filters, limit: pageSize }
+  if (!canManage) {
+    delete params.assignee_id
+  }
   if (allTime) {
     delete params.start
     delete params.end
@@ -173,6 +176,7 @@ export function SecurityMonitor(props: {
     setFilters((current) => ({
       ...current,
       ...textFilters,
+      ...(canManage ? {} : { assignee_id: '' }),
       ...(customRange ? {} : range),
     }))
     if (
@@ -181,7 +185,9 @@ export function SecurityMonitor(props: {
         allTime ||
         (filters.start === range.start && filters.end === range.end)) &&
       Object.entries(textFilters).every(
-        ([key, value]) => filters[key as keyof typeof textFilters] === value
+        ([key, value]) =>
+          (!canManage && key === 'assignee_id') ||
+          filters[key as keyof typeof textFilters] === value
       )
     ) {
       void alerts.refetch()
@@ -251,6 +257,7 @@ export function SecurityMonitor(props: {
         customRange={customRange}
         isFetching={alerts.isFetching}
         invalidRange={invalidRange}
+        canFilterAssignee={canManage}
         onChange={update}
         onTextChange={(patch) =>
           setTextFilters((current) => ({ ...current, ...patch }))

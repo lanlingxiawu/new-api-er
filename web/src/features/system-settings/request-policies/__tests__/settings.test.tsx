@@ -339,6 +339,27 @@ describe('request policy settings', () => {
     await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2))
   })
 
+  it('saves the stream usage recovery switch through the scoped settings API', async () => {
+    vi.mocked(api.put).mockResolvedValue({
+      data: { success: true, data: { applied: true } },
+    })
+    await renderPolicies('/system-settings/request-policies/filtering')
+    const toggle = await screen.findByRole('switch', {
+      name: 'Stream error & disconnect usage recovery',
+    })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(api.put).toHaveBeenCalledWith('/api/option/group', {
+        scope: 'request-policies.filtering',
+        module: 'stream_usage_setting',
+        values: { enabled: 'true' },
+      })
+    )
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+
   it.each([
     ['retry', 'Save Changes'],
     ['health', 'Save Changes'],

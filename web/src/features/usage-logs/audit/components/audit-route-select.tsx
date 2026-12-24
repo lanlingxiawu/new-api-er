@@ -35,6 +35,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getAuditRoutes, type AuditFilters } from '../api'
 
 export function AuditRouteSelect(props: {
+  id?: string
   scope: 'all' | 'self'
   applied: AuditFilters
   filters: AuditFilters
@@ -125,11 +126,13 @@ export function AuditRouteSelect(props: {
       isItemEqualToValue={(item, chosen) => item.value === chosen.value}
       filter={null}
     >
-      <div ref={anchor}>
+      <div ref={anchor} className='w-full min-w-0'>
         <ComboboxInput
+          id={props.id}
           aria-label={t('Route')}
           triggerAriaLabel={t('Route')}
           placeholder={t('Search routes')}
+          className='h-8 w-full'
         />
       </div>
       <ComboboxContent anchor={anchor}>

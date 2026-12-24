@@ -31,7 +31,13 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@/components/ui/collapsible'
-import { Field, FieldLabel } from '@/components/ui/field'
+import {
+  Field,
+  FieldDescription,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getUserProfile } from '@/features/profile/api'
@@ -251,24 +257,35 @@ function AuditExportPanel(
   const start = filters.start_timestamp
   const end = filters.end_timestamp
   const maxRange = capability.data?.max_range_sec
+  const tooLong =
+    start !== undefined &&
+    end !== undefined &&
+    maxRange !== undefined &&
+    end - start > maxRange
   const validRange =
     start !== undefined &&
     end !== undefined &&
     start > 0 &&
     end >= start &&
     maxRange !== undefined &&
-    end - start <= maxRange
+    !tooLong
   const canReadSecurity =
     props.scope === 'all' &&
     !props.accessOnly &&
     !!user &&
     hasPermission(user, 'audit_security', 'read')
+  const hasSecurityExport =
+    canReadSecurity && !!user && hasPermission(user, 'audit_security', 'export')
   const canExportRisk =
-    canReadSecurity &&
-    !!user &&
-    hasPermission(user, 'audit_security', 'export') &&
-    capability.data?.risk_export_enabled
+    hasSecurityExport && capability.data?.risk_export_enabled
   const riskAllowed = !filters.ip_risk || canExportRisk
+  const showRiskPermissionHint =
+    !riskAllowed ||
+    (canReadSecurity &&
+      (!hasSecurityExport ||
+        (!capability.isPending &&
+          !capability.error &&
+          !capability.data?.risk_export_enabled)))
   const tokenValid =
     !props.accessOnly ||
     tokenScope === 'all' ||
@@ -289,11 +306,17 @@ function AuditExportPanel(
         if (!open) props.onClose()
       }}
       title={t('Export audit logs')}
-      contentClassName='max-h-[90dvh] overflow-y-hidden sm:w-[calc(100%-3rem)] sm:max-w-5xl'
-      contentHeight='min(60dvh, 26rem)'
-      scrollAreaClassName='overflow-y-hidden lg:h-[min(44dvh,20rem)]'
-      bodyClassName='flex h-full min-h-0 flex-col gap-4'
+      contentClassName='sm:w-[calc(100%-3rem)] sm:max-w-5xl'
+      bodyClassName='space-y-4'
       footerClassName='flex-row justify-end sm:py-4'
+      navigation={
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList aria-label={t('Export options')}>
+            <TabsTrigger value='new'>{t('New Export')}</TabsTrigger>
+            <TabsTrigger value='jobs'>{t('Export history')}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      }
       footer={
         tab === 'new' ? (
           <>
@@ -317,130 +340,137 @@ function AuditExportPanel(
         )
       }
     >
-      <Tabs value={tab} onValueChange={setTab} className='shrink-0'>
-        <TabsList aria-label={t('Export options')}>
-          <TabsTrigger value='new'>{t('New Export')}</TabsTrigger>
-          <TabsTrigger value='jobs'>{t('Export history')}</TabsTrigger>
-        </TabsList>
-      </Tabs>
-      <div className='flex min-h-0 min-w-0 flex-1 [scrollbar-gutter:stable] flex-col gap-4 overflow-y-auto overscroll-contain'>
-        {denied && (
-          <p role='alert' className='text-destructive text-sm'>
-            {t(
-              'Export access changed. Review your permissions before exporting again.'
-            )}
-          </p>
-        )}
-        {!denied && tab === 'jobs' && (
-          <ExportTaskList
-            responsive
-            dataSource='audit'
-            scope={scope}
-            apiBase={apiBase}
-            userId={user?.id}
-            self={props.scope === 'self'}
-            onAccessDenied={handleDenied}
-            summary={(job) =>
-              props.scope === 'self' &&
-              job.audit_projection_version !== AUDIT_ACTIVITY_VERSION
-                ? t('This export uses an older format. Create a new export.')
-                : auditFilterSummary(job.audit_filters ?? {}, t, props.scope)
-            }
-          />
-        )}
-        {!denied && tab === 'new' && (
-          <>
-            <Field>
-              <FieldLabel>{t('Date Range')}</FieldLabel>
-              <CompactDateTimeRangePicker
-                start={start ? new Date(start * 1000) : undefined}
-                end={end ? new Date(end * 1000) : undefined}
-                maxRangeSec={maxRange}
-                disabled={create.isPending}
-                onChange={(range) =>
-                  setFilters((previous) => ({
-                    ...previous,
-                    start_timestamp: range.start
-                      ? Math.floor(range.start.getTime() / 1000)
-                      : undefined,
-                    end_timestamp: range.end
-                      ? Math.floor(range.end.getTime() / 1000)
-                      : undefined,
-                  }))
-                }
-              />
-            </Field>
-            {maxRange !== undefined && !validRange && (
-              <p role='alert' className='text-destructive text-sm'>
+      {denied && (
+        <p role='alert' className='text-destructive text-sm'>
+          {t(
+            'Export access changed. Review your permissions before exporting again.'
+          )}
+        </p>
+      )}
+      {!denied && tab === 'jobs' && (
+        <ExportTaskList
+          responsive
+          dataSource='audit'
+          scope={scope}
+          apiBase={apiBase}
+          userId={user?.id}
+          self={props.scope === 'self'}
+          onAccessDenied={handleDenied}
+          summary={(job) =>
+            props.scope === 'self' &&
+            job.audit_projection_version !== AUDIT_ACTIVITY_VERSION
+              ? t('This export uses an older format. Create a new export.')
+              : auditFilterSummary(job.audit_filters ?? {}, t, props.scope)
+          }
+        />
+      )}
+      {!denied && tab === 'new' && (
+        <>
+          <Field
+            data-invalid={(maxRange !== undefined && !validRange) || undefined}
+          >
+            <FieldLabel>{t('Date Range')}</FieldLabel>
+            <CompactDateTimeRangePicker
+              start={start ? new Date(start * 1000) : undefined}
+              end={end ? new Date(end * 1000) : undefined}
+              maxRangeSec={maxRange}
+              disabled={create.isPending}
+              onChange={(range) =>
+                setFilters((previous) => ({
+                  ...previous,
+                  start_timestamp: range.start
+                    ? Math.floor(range.start.getTime() / 1000)
+                    : undefined,
+                  end_timestamp: range.end
+                    ? Math.floor(range.end.getTime() / 1000)
+                    : undefined,
+                }))
+              }
+            />
+            {maxRange !== undefined && validRange && (
+              <FieldDescription>
                 {t('The time range cannot exceed {{days}} days', {
                   days: maxRange / 86400,
                 })}
+              </FieldDescription>
+            )}
+            {maxRange !== undefined && !validRange && (
+              <p role='alert' className='text-destructive text-sm'>
+                {tooLong
+                  ? t('The time range cannot exceed {{days}} days', {
+                      days: maxRange / 86400,
+                    })
+                  : t('Please select a valid time range')}
               </p>
             )}
-            <Field>
-              <FieldLabel>{t('Export filters')}</FieldLabel>
-              <div className='grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3'>
-                <AuditPrimaryFilterFields
-                  filters={filters}
-                  applied={filters}
-                  onChange={(patch) =>
-                    setFilters((previous) => ({ ...previous, ...patch }))
-                  }
-                  scope={props.scope}
-                  viewerRole={user?.role ?? 0}
-                  accessOnly={props.accessOnly}
-                  tokenScope={tokenScope}
-                  currentTokenRef={props.currentTokenRef}
-                  onTokenScopeChange={setTokenScope}
-                  disabled={create.isPending}
-                />
-                <AuditAdvancedFilterFields
-                  filters={filters}
-                  applied={filters}
-                  canReadSecurity={canReadSecurity || !!filters.ip_risk}
-                  onChange={(patch) =>
-                    setFilters((previous) => ({ ...previous, ...patch }))
-                  }
-                  scope={props.scope}
-                  viewerRole={user?.role ?? 0}
-                  accessOnly={props.accessOnly}
-                  disabled={create.isPending}
-                  riskDisabled={!canExportRisk}
-                />
-              </div>
-            </Field>
-            <Collapsible className='space-y-4'>
-              <CollapsibleTrigger
-                render={
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='sm'
-                    className='group'
-                  />
+          </Field>
+          <FieldSet>
+            <FieldLegend variant='label'>{t('Export filters')}</FieldLegend>
+            <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'>
+              <AuditPrimaryFilterFields
+                showLabels
+                filters={filters}
+                applied={filters}
+                onChange={(patch) =>
+                  setFilters((previous) => ({ ...previous, ...patch }))
                 }
-              >
-                {t('More options')}
-                <ChevronDown
-                  aria-hidden
-                  className='size-3.5 group-data-[panel-open]:rotate-180'
+                scope={props.scope}
+                viewerRole={user?.role ?? 0}
+                accessOnly={props.accessOnly}
+                tokenScope={tokenScope}
+                currentTokenRef={props.currentTokenRef}
+                onTokenScopeChange={setTokenScope}
+                disabled={create.isPending}
+              />
+              <AuditAdvancedFilterFields
+                showLabels
+                filters={filters}
+                applied={filters}
+                canReadSecurity={canReadSecurity || !!filters.ip_risk}
+                onChange={(patch) =>
+                  setFilters((previous) => ({ ...previous, ...patch }))
+                }
+                scope={props.scope}
+                viewerRole={user?.role ?? 0}
+                accessOnly={props.accessOnly}
+                disabled={create.isPending}
+                riskDisabled={!canExportRisk}
+              />
+            </div>
+          </FieldSet>
+          <Collapsible className='space-y-3'>
+            <CollapsibleTrigger
+              render={
+                <Button
+                  type='button'
+                  variant='ghost'
+                  size='sm'
+                  className='group -ml-2'
                 />
-              </CollapsibleTrigger>
-              <CollapsibleContent className='space-y-4'>
-                <Field>
-                  <FieldLabel htmlFor='audit-export-timezone'>
-                    {t('Timezone')}
-                  </FieldLabel>
-                  <Input
-                    id='audit-export-timezone'
-                    value={options.timezone}
-                    disabled={create.isPending}
-                    onChange={(event) =>
-                      setOptions({ ...options, timezone: event.target.value })
-                    }
-                  />
-                </Field>
-                <FieldLabel>
+              }
+            >
+              {t('More options')}
+              <ChevronDown
+                aria-hidden
+                className='size-3.5 group-data-[panel-open]:rotate-180'
+              />
+            </CollapsibleTrigger>
+            <CollapsibleContent className='bg-muted/20 grid gap-4 rounded-lg border p-3 sm:grid-cols-2 sm:items-end'>
+              <Field>
+                <FieldLabel htmlFor='audit-export-timezone'>
+                  {t('Timezone')}
+                </FieldLabel>
+                <Input
+                  id='audit-export-timezone'
+                  value={options.timezone}
+                  disabled={create.isPending}
+                  onChange={(event) =>
+                    setOptions({ ...options, timezone: event.target.value })
+                  }
+                />
+              </Field>
+              <div className='flex flex-wrap items-center gap-x-6 gap-y-2 sm:pb-1.5'>
+                <FieldLabel className='cursor-pointer'>
                   <Checkbox
                     checked={options.header}
                     disabled={create.isPending}
@@ -450,7 +480,7 @@ function AuditExportPanel(
                   />
                   {t('Include header row')}
                 </FieldLabel>
-                <FieldLabel>
+                <FieldLabel className='cursor-pointer'>
                   <Checkbox
                     checked={options.csv_bom}
                     disabled={create.isPending}
@@ -460,43 +490,36 @@ function AuditExportPanel(
                   />
                   {t('Excel compatible')}
                 </FieldLabel>
-              </CollapsibleContent>
-            </Collapsible>
-            {!riskAllowed && (
-              <p role='status' className='text-muted-foreground text-sm'>
-                {t('Risk export requires security export permission.')}
-              </p>
-            )}
-            {capability.data?.enabled === false && (
-              <p role='status' className='text-muted-foreground text-sm'>
-                {t('Log export is currently turned off')}
-              </p>
-            )}
-            {capability.error && (
-              <div className='space-y-2'>
-                <p role='alert' className='text-destructive text-sm'>
-                  {t('Unable to load export settings. Try again.')}
-                </p>
-                <Button
-                  size='sm'
-                  variant='outline'
-                  disabled={capability.isFetching}
-                  onClick={() => void capability.refetch()}
-                >
-                  {t('Retry')}
-                </Button>
               </div>
-            )}
-            {denied && (
+            </CollapsibleContent>
+          </Collapsible>
+          {showRiskPermissionHint && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t('Risk export requires security export permission.')}
+            </p>
+          )}
+          {capability.data?.enabled === false && (
+            <p role='status' className='text-muted-foreground text-sm'>
+              {t('Log export is currently turned off')}
+            </p>
+          )}
+          {capability.error && (
+            <div className='space-y-2'>
               <p role='alert' className='text-destructive text-sm'>
-                {t(
-                  'Export access changed. Review your permissions before exporting again.'
-                )}
+                {t('Unable to load export settings. Try again.')}
               </p>
-            )}
-          </>
-        )}
-      </div>
+              <Button
+                size='sm'
+                variant='outline'
+                disabled={capability.isFetching}
+                onClick={() => void capability.refetch()}
+              >
+                {t('Retry')}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
     </Dialog>
   )
 }

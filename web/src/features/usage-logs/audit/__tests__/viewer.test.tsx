@@ -1289,6 +1289,60 @@ it.each([true, false])(
   }
 )
 
+it('explains why the export risk filter is disabled even when no risk filter is active', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 19,
+    username: 'admin',
+    role: 10,
+    permissions: {
+      admin_permissions: {
+        audit: { read: true, export: true },
+        audit_security: { read: true, export: false },
+      },
+    },
+  })
+  vi.spyOn(api, 'get').mockImplementation(async (url) => ({
+    data: {
+      success: true,
+      data:
+        url === '/api/audit/export/jobs'
+          ? {
+              jobs: [],
+              enabled: true,
+              max_range_sec: 90 * 86400,
+              risk_export_enabled: false,
+            }
+          : { items: [], total: 0 },
+    },
+  }))
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  render(
+    <QueryClientProvider client={client}>
+      <AuditLogViewer scope='all' />
+    </QueryClientProvider>
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }))
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Export audit logs',
+  })
+  expect(
+    await within(dialog).findByText(
+      'Risk export requires security export permission.'
+    )
+  ).toBeVisible()
+  expect(
+    within(dialog).getByRole('combobox', { name: 'IP risk' })
+  ).toBeDisabled()
+  await waitFor(() =>
+    expect(
+      within(dialog).getByRole('button', { name: 'Start export' })
+    ).toBeEnabled()
+  )
+  client.clear()
+})
+
 it('closes the export panel and clears its task cache when the account changes', async () => {
   useAuthStore.getState().auth.setUser({ id: 19, username: 'first', role: 1 })
   vi.spyOn(api, 'get').mockResolvedValue({

@@ -31,7 +31,7 @@ export default mergeConfig(baseConfig, {
   root: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'),
   test: {
     server: {
-      deps: { inline: [/[\/]node_modules[\/]zod[\/]/] },
+      deps: { inline: [/[/]node_modules[/]zod[/]/] },
     },
   },
 })

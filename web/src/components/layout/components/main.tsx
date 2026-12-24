@@ -24,9 +24,7 @@ type MainProps = React.ComponentProps<'div'> & {
 
 export function Main({ className, fluid = true, ...props }: MainProps) {
   return (
-    <main
-      id='content'
-      tabIndex={-1}
+    <div
       className={cn(
         'flex min-h-0 flex-1 flex-col overflow-hidden',
         !fluid &&

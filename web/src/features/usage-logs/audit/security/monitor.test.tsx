@@ -613,6 +613,11 @@ it('shows read-only statuses without management permission', async () => {
   expect(
     screen.queryByRole('button', { name: /Confirm this page/ })
   ).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: 'Expand' }))
+  expect(
+    screen.queryByRole('spinbutton', { name: 'Assignee ID' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('spinbutton', { name: 'Operator ID' })).toBeVisible()
   client.clear()
 })
 

@@ -1,6 +1,8 @@
+import { useId, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Combobox } from '@/components/ui/combobox'
+import { Field, FieldLabel } from '@/components/ui/field'
 import { ROLE } from '@/lib/roles'
 
 import {
@@ -20,6 +22,7 @@ type AuditFilterFieldsProps = {
   accessOnly?: boolean
   disabled?: boolean
   riskDisabled?: boolean
+  showLabels?: boolean
 }
 
 type AuditPrimaryFilterFieldsProps = AuditFilterFieldsProps & {
@@ -28,26 +31,52 @@ type AuditPrimaryFilterFieldsProps = AuditFilterFieldsProps & {
   onTokenScopeChange: (value: string) => void
 }
 
+function AuditFilterField(props: {
+  label: string
+  showLabel?: boolean
+  children: (id: string) => ReactNode
+}) {
+  const id = useId()
+  if (props.showLabel) {
+    return (
+      <Field className='min-w-0 gap-1.5'>
+        <FieldLabel
+          htmlFor={id}
+          className='text-muted-foreground text-xs font-medium'
+        >
+          {props.label}
+        </FieldLabel>
+        {props.children(id)}
+      </Field>
+    )
+  }
+  return <LogsFilterField>{props.children(id)}</LogsFilterField>
+}
+
 function AuditFilterSelect(props: {
   label: string
   value: string
   options: { value: string; label: string; disabled?: boolean }[]
   onChange: (value: string) => void
   disabled?: boolean
+  showLabel?: boolean
 }) {
   return (
-    <LogsFilterField>
-      <Combobox
-        options={props.options}
-        value={props.value}
-        onValueChange={(value) => {
-          if (value !== null) props.onChange(value)
-        }}
-        aria-label={props.label}
-        className='w-full'
-        disabled={props.disabled}
-      />
-    </LogsFilterField>
+    <AuditFilterField label={props.label} showLabel={props.showLabel}>
+      {(id) => (
+        <Combobox
+          id={id}
+          options={props.options}
+          value={props.value}
+          onValueChange={(value) => {
+            if (value !== null) props.onChange(value)
+          }}
+          aria-label={props.label}
+          className='w-full'
+          disabled={props.disabled}
+        />
+      )}
+    </AuditFilterField>
   )
 }
 
@@ -67,6 +96,7 @@ export function AuditPrimaryFilterFields(props: AuditPrimaryFilterFieldsProps) {
           props.onChange({ success: value === 'all' ? undefined : value })
         }
         disabled={props.disabled}
+        showLabel={props.showLabels}
       />
       {props.accessOnly ? (
         <AuditFilterSelect
@@ -87,6 +117,7 @@ export function AuditPrimaryFilterFields(props: AuditPrimaryFilterFieldsProps) {
           ]}
           onChange={props.onTokenScopeChange}
           disabled={props.disabled}
+          showLabel={props.showLabels}
         />
       ) : (
         <AuditFilterSelect
@@ -103,6 +134,7 @@ export function AuditPrimaryFilterFields(props: AuditPrimaryFilterFieldsProps) {
             props.onChange({ category: value === 'all' ? undefined : value })
           }
           disabled={props.disabled}
+          showLabel={props.showLabels}
         />
       )}
     </>
@@ -113,17 +145,6 @@ export function AuditAdvancedFilterFields(props: AuditFilterFieldsProps) {
   const { t } = useTranslation()
   return (
     <>
-      <LogsFilterField>
-        <LogsFilterInput
-          aria-label='IP'
-          placeholder='IP'
-          value={props.filters.ip ?? ''}
-          onChange={(event) =>
-            props.onChange({ ip: event.target.value || undefined })
-          }
-          disabled={props.disabled}
-        />
-      </LogsFilterField>
       {props.scope === 'all' && props.viewerRole >= ROLE.ADMIN && (
         <AuditFilterSelect
           label={t('Actor identity')}
@@ -148,7 +169,24 @@ export function AuditAdvancedFilterFields(props: AuditFilterFieldsProps) {
             props.onChange({ actor_type: value === 'all' ? undefined : value })
           }
           disabled={props.disabled}
+          showLabel={props.showLabels}
         />
+      )}
+      {props.scope === 'all' && (
+        <AuditFilterField label={t('Username')} showLabel={props.showLabels}>
+          {(id) => (
+            <LogsFilterInput
+              id={id}
+              aria-label={t('Username')}
+              placeholder={props.showLabels ? undefined : t('Username')}
+              value={props.filters.username ?? ''}
+              onChange={(event) =>
+                props.onChange({ username: event.target.value || undefined })
+              }
+              disabled={props.disabled}
+            />
+          )}
+        </AuditFilterField>
       )}
       <AuditFilterSelect
         label={t('Operation source')}
@@ -163,24 +201,52 @@ export function AuditAdvancedFilterFields(props: AuditFilterFieldsProps) {
           props.onChange({ auth_method: value === 'all' ? undefined : value })
         }
         disabled={props.disabled}
+        showLabel={props.showLabels}
       />
-      {props.scope === 'all' && (
-        <LogsFilterField>
-          <AuditRouteSelect
-            scope={props.scope}
-            applied={props.applied}
-            filters={props.filters}
-            onChange={props.onChange}
+      {!props.accessOnly && props.scope === 'all' && (
+        <AuditFilterField
+          label={t('Token identifier')}
+          showLabel={props.showLabels}
+        >
+          {(id) => (
+            <LogsFilterInput
+              id={id}
+              aria-label={t('Token identifier')}
+              placeholder={props.showLabels ? undefined : t('Token identifier')}
+              value={props.filters.token_ref ?? ''}
+              onChange={(event) =>
+                props.onChange({ token_ref: event.target.value || undefined })
+              }
+              disabled={props.disabled}
+            />
+          )}
+        </AuditFilterField>
+      )}
+      <AuditFilterField label='IP' showLabel={props.showLabels}>
+        {(id) => (
+          <LogsFilterInput
+            id={id}
+            aria-label='IP'
+            placeholder={props.showLabels ? undefined : 'IP'}
+            value={props.filters.ip ?? ''}
+            onChange={(event) =>
+              props.onChange({ ip: event.target.value || undefined })
+            }
             disabled={props.disabled}
           />
-        </LogsFilterField>
-      )}
+        )}
+      </AuditFilterField>
       {props.canReadSecurity && (
         <AuditFilterSelect
           label={t('IP risk')}
           value={props.filters.ip_risk ?? 'all'}
           options={[
-            { value: 'all', label: t('All IPs') },
+            {
+              value: 'all',
+              label: props.showLabels
+                ? t('All')
+                : `${t('IP risk')}: ${t('All')}`,
+            },
             { value: 'abnormal', label: t('Abnormal IPs only') },
             { value: 'attention', label: t('Needs attention') },
             { value: 'high', label: t('High risk') },
@@ -189,45 +255,37 @@ export function AuditAdvancedFilterFields(props: AuditFilterFieldsProps) {
             props.onChange({ ip_risk: value === 'all' ? undefined : value })
           }
           disabled={props.disabled || props.riskDisabled}
+          showLabel={props.showLabels}
         />
       )}
-      {!props.accessOnly && props.scope === 'all' && (
-        <LogsFilterField>
-          <LogsFilterInput
-            aria-label={t('Token identifier')}
-            placeholder={t('Token identifier')}
-            value={props.filters.token_ref ?? ''}
-            onChange={(event) =>
-              props.onChange({ token_ref: event.target.value || undefined })
-            }
-            disabled={props.disabled}
-          />
-        </LogsFilterField>
-      )}
-      <LogsFilterField>
-        <LogsFilterInput
-          aria-label={t('Request ID')}
-          placeholder={t('Request ID')}
-          value={props.filters.request_id ?? ''}
-          onChange={(event) =>
-            props.onChange({ request_id: event.target.value || undefined })
-          }
-          disabled={props.disabled}
-        />
-      </LogsFilterField>
       {props.scope === 'all' && (
-        <LogsFilterField>
+        <AuditFilterField label={t('Route')} showLabel={props.showLabels}>
+          {(id) => (
+            <AuditRouteSelect
+              id={id}
+              scope={props.scope}
+              applied={props.applied}
+              filters={props.filters}
+              onChange={props.onChange}
+              disabled={props.disabled}
+            />
+          )}
+        </AuditFilterField>
+      )}
+      <AuditFilterField label={t('Request ID')} showLabel={props.showLabels}>
+        {(id) => (
           <LogsFilterInput
-            aria-label={t('Username')}
-            placeholder={t('Username')}
-            value={props.filters.username ?? ''}
+            id={id}
+            aria-label={t('Request ID')}
+            placeholder={props.showLabels ? undefined : t('Request ID')}
+            value={props.filters.request_id ?? ''}
             onChange={(event) =>
-              props.onChange({ username: event.target.value || undefined })
+              props.onChange({ request_id: event.target.value || undefined })
             }
             disabled={props.disabled}
           />
-        </LogsFilterField>
-      )}
+        )}
+      </AuditFilterField>
     </>
   )
 }

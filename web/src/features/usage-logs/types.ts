@@ -46,6 +46,7 @@ export interface UsageLog {
   type?: number
   status?: number
   content?: string
+  replaced_content?: string
   prompt?: string
   fail_reason?: string
 }
