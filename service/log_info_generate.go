@@ -422,7 +422,7 @@ func filterStreamDiagnosticResponse(diagnostic relaycommon.StreamDiagnostic, kee
 func StreamPublicErrorSummary(c *gin.Context, err *types.NewAPIError) string {
 	if c.GetBool(relaycommon.StreamResponseOnlyKey) {
 		if message := err.UpstreamErrorMessage(); message != "" {
-			message = common.MaskSensitiveInfo(message, common.UpstreamAddresses(c)...)
+			message = sanitizeUpstreamPublicMessage(message, common.UpstreamAddresses(c)...)
 			if err.StatusCode == 0 {
 				return message
 			}
@@ -438,7 +438,7 @@ func StreamPublicErrorSummary(c *gin.Context, err *types.NewAPIError) string {
 // transport errors and private diagnostic previews use the existing local hint.
 // The caller excludes normal completion and client disconnects. Request IDs are
 // added at the common log sink, not here, and no response/settlement state changes.
-func StreamFailureLogMessage(snapshot relaycommon.StreamSnapshot, upstreamURLs ...string) string {
+func upstreamSnapshotMessage(snapshot relaycommon.StreamSnapshot) string {
 	data := snapshot.ErrorPayload
 	if len(snapshot.ErrorFrame) > 0 {
 		_, data = relaycommon.StreamFramePayload(snapshot.ErrorFrame)
@@ -481,8 +481,20 @@ func StreamFailureLogMessage(snapshot relaycommon.StreamSnapshot, upstreamURLs .
 			message = common.StripRequestIds(sdkErr.ErrorMessage())
 		}
 	}
+	return message
+}
+
+func StreamFailureLogMessage(snapshot relaycommon.StreamSnapshot, upstreamURLs ...string) string {
+	message := upstreamSnapshotMessage(snapshot)
 	if message == "" {
 		return i18n.Translate(i18n.LangEn, i18n.MsgClaudeStreamFailed)
+	}
+	return sanitizeUpstreamPublicMessage(message, upstreamURLs...)
+}
+
+func sanitizeUpstreamPublicMessage(message string, upstreamURLs ...string) string {
+	if public := common.PublicErrorText(message); public != message {
+		return public
 	}
 	return common.MaskSensitiveInfo(message, upstreamURLs...)
 }

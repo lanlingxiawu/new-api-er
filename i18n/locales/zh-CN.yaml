@@ -845,7 +845,7 @@ distributor.affinity_channel_disabled: "渠道亲和性命中的渠道已被禁�
 distributor.invalid_midjourney_request: "无效的midjourney请求，{{.Error}}"
 setting.group_retry_guard_invalid: "请检查分组重试设置及数值范围，最大冷却时间不能小于初始冷却时间。"
 relay.body_cache_capacity: "服务器繁忙，请降低并发请求数后重试。"
-cleanup.invalid_date: "请选择过去的日期。财务明细至少保留最近 3 天，错误日志至少保留最近 24 小时。"
+cleanup.invalid_date: "请选择过去的日期。错误日志至少保留最近 24 小时。"
 cleanup.invalid_scope: "请选择有效的日志清理范围后重试。"
 cleanup.invalid_log_date: "请选择有效且不晚于当前时间的清理截止时间。"
 cleanup.disabled: "历史数据清理已关闭，请联系超级管理员启用。"

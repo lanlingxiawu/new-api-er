@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/mail"
 	"net/smtp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -50,21 +49,6 @@ func generateMessageID(from string) (string, error) {
 		return "", fmt.Errorf("invalid SMTP account")
 	}
 	return fmt.Sprintf("<%d.%s@%s>", time.Now().UnixNano(), GetRandomString(12), domain), nil
-}
-
-func shouldUseSMTPLoginAuth() bool {
-	if SMTPForceAuthLogin {
-		return true
-	}
-	return isOutlookServer(SMTPAccount) || slices.Contains(EmailLoginAuthServerList, SMTPServer)
-}
-
-func getSMTPAuth() smtp.Auth {
-	return AutoSMTPAuth(SMTPAccount, SMTPToken)
-}
-
-func shouldAuthenticateSMTP() bool {
-	return SMTPAccount != "" && SMTPToken != ""
 }
 
 func smtpTLSConfig() *tls.Config {
@@ -246,8 +230,8 @@ func SendSMTPEmail(ctx context.Context, config SMTPConfig, dialContext func(cont
 	if err = client.Mail(sender.Address); err != nil {
 		return err
 	}
-	for receiver := range strings.SplitSeq(receiver, ";") {
-		if err = client.Rcpt(receiver); err != nil {
+	for _, recipient := range to {
+		if err = client.Rcpt(recipient); err != nil {
 			return err
 		}
 	}

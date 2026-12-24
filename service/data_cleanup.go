@@ -51,11 +51,11 @@ func ValidateDataCleanupDate(kind string, before int64, now time.Time) error {
 	if _, err := model.DataCleanupTable(kind); err != nil {
 		return ErrCleanupDate
 	}
-	age := 3 * 24 * time.Hour
+	latest := now.Unix()
 	if kind == model.CleanupErrorLogs {
-		age = 24 * time.Hour
+		latest = now.Add(-24 * time.Hour).Unix()
 	}
-	if before <= 0 || before > now.Add(-age).Unix() {
+	if before <= 0 || before > latest {
 		return ErrCleanupDate
 	}
 	return nil

@@ -64,6 +64,7 @@ func (UserSession) TableName() string {
 }
 
 func (session *UserSession) AfterFind(_ *gorm.DB) error {
+	session.RefreshHash = strings.TrimSpace(session.RefreshHash)
 	session.PreviousRefreshHash = strings.TrimSpace(session.PreviousRefreshHash)
 	return nil
 }

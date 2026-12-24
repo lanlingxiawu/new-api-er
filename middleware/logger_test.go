@@ -36,6 +36,14 @@ func TestFormatAccessLog_RedactsQueryCredentials(t *testing.T) {
 	})
 	assert.Contains(t, plain, "/api/status?x=1")
 	assert.Contains(t, plain, "| web |", "untagged routes default to web")
+
+	turnstile := formatAccessLog(gin.LogFormatterParams{
+		Request: httptest.NewRequest(http.MethodGet, "/api/verification?email=u@example.com&turnstile=private-code", nil),
+		Method:  http.MethodGet,
+		Path:    "/api/verification?email=u@example.com&turnstile=private-code",
+	})
+	assert.NotContains(t, turnstile, "private-code")
+	assert.Contains(t, turnstile, "/api/verification?email=u@example.com&turnstile=***")
 }
 
 // End to end through gin: what reaches the log writer has no token.

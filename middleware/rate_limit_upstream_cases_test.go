@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/service"
@@ -704,4 +705,70 @@ func TestGlobalWebRateLimitCountsFrontendFilesInStaticBucket(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "1", webCount)
 	})
+}
+
+func TestRedisRateLimiterRequestContextErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	useRateLimitMiniRedis(t)
+
+	canceledContext := func() context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	expiredContext := func() context.Context {
+		ctx, cancel := context.WithDeadline(context.Background(), time.Unix(0, 0))
+		cancel()
+		return ctx
+	}
+
+	tests := []struct {
+		name           string
+		path           string
+		requestCtx     func() context.Context
+		wantStatus     int
+		wantDownstream bool
+		wantLogSubstr  string
+	}{
+		{name: "IP limiter client canceled", path: "/ip", requestCtx: canceledContext, wantStatus: 499},
+		{name: "user limiter client canceled", path: "/user", requestCtx: canceledContext, wantStatus: 499},
+		// Fork degrades Redis timeout to in-memory rate limiting rather than failing closed with 500.
+		{name: "IP limiter deadline exceeded degrades to memory", path: "/ip", requestCtx: expiredContext, wantStatus: http.StatusNoContent, wantDownstream: true},
+		{name: "user limiter deadline exceeded degrades to memory", path: "/user", requestCtx: expiredContext, wantStatus: http.StatusNoContent, wantDownstream: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			common.LogWriterMu.Lock()
+			previousErrorWriter := gin.DefaultErrorWriter
+			gin.DefaultErrorWriter = &logs
+			common.LogWriterMu.Unlock()
+			t.Cleanup(func() {
+				common.LogWriterMu.Lock()
+				gin.DefaultErrorWriter = previousErrorWriter
+				common.LogWriterMu.Unlock()
+			})
+
+			downstreamCalled := false
+			downstream := func(c *gin.Context) {
+				downstreamCalled = true
+				c.Status(http.StatusNoContent)
+			}
+			router := gin.New()
+			require.NoError(t, router.SetTrustedProxies(nil))
+			router.GET("/ip", rateLimitFactory(staticBucket(1, 30), "CTX-IP"), downstream)
+			router.GET("/user", func(c *gin.Context) { c.Set("id", 9) }, userRateLimitFactory(staticBucket(1, 30), "CTX-USER"), downstream)
+
+			recorder := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(tt.requestCtx(), http.MethodGet, tt.path, nil)
+			request.RemoteAddr = "192.0.2.65:12345"
+			router.ServeHTTP(recorder, request)
+
+			assert.Equal(t, tt.wantStatus, recorder.Code)
+			assert.Equal(t, tt.wantDownstream, downstreamCalled)
+			if tt.wantStatus == 499 {
+				assert.Empty(t, logs.String(), "client-canceled request must not log a rate limit error")
+			}
+		})
+	}
 }

@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"database/sql"
-	"os"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/glebarez/sqlite"
@@ -58,7 +57,7 @@ func openDatabase(dialect gorm.Dialector, prepareStmt bool) (*gorm.DB, error) {
 	db, err := gorm.Open(dialect, &gorm.Config{
 		PrepareStmt:    prepareStmt,
 		TranslateError: true,
-		Logger:         newGormLogger(os.Stdout),
+		Logger:         newGormLogger(dynamicGinWriter{}),
 	})
 	if err != nil {
 		return db, err

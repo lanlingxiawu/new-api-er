@@ -845,7 +845,7 @@ distributor.affinity_channel_disabled: "管道親和性命中的管道已被禁�
 distributor.invalid_midjourney_request: "無效的midjourney請求，{{.Error}}"
 setting.group_retry_guard_invalid: "請檢查分組重試設定及數值範圍，最大冷卻時間不能小於初始冷卻時間。"
 relay.body_cache_capacity: "伺服器忙碌，請降低並行請求數後重試。"
-cleanup.invalid_date: "請選擇過去的日期。財務明細至少保留最近 3 天，錯誤日誌至少保留最近 24 小時。"
+cleanup.invalid_date: "請選擇過去的日期。錯誤日誌至少保留最近 24 小時。"
 cleanup.invalid_scope: "請選擇有效的日誌清理範圍後重試。"
 cleanup.invalid_log_date: "請選擇有效且不晚於目前時間的清理截止時間。"
 cleanup.disabled: "歷史資料清理已關閉，請聯絡超級管理員啟用。"

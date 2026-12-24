@@ -339,11 +339,6 @@ func Register(c *gin.Context) {
 		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
-	// Allow correcting a taken username, then claim the code atomically before insertion.
-	if requireEmail && !common.ConsumeCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose) {
-		common.ApiErrorT(c, "Verification code is incorrect or has expired")
-		return
-	}
 	affCode := user.AffCode // this code is the inviter's code, not the user's own code
 	inviterId, _ := model.GetUserIdByAffCode(affCode)
 	cleanUser := model.User{
@@ -354,10 +349,16 @@ func Register(c *gin.Context) {
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
-	// 所有校验都已通过，写库前按 IP 预占名额；写库成功后才从成功时刻开始计时。
+	// 所有校验都已通过，写库前按 IP 预占名额；避免触发冷却时先作废一次性邮箱验证码。
 	finishCooldown, retryAfter, ok := service.ClaimRegisterCooldown(c.Request.Context(), c.ClientIP())
 	if !ok {
 		common.ApiErrorI18n(c, i18n.MsgUserRegisterTooFrequent, map[string]any{"Seconds": retryAfter})
+		return
+	}
+	// Allow correcting a taken username and IP cooldown, then claim the code atomically before insertion.
+	if requireEmail && !common.ConsumeCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose) {
+		finishCooldown(false)
+		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
 	}
 	if err := cleanUser.Insert(inviterId); err != nil {

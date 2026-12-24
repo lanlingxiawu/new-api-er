@@ -103,7 +103,7 @@ type Meta struct {
 	UsageExamples        []UsageExample              `json:"usageExamples,omitempty"`
 	UsageProfiles        []UsageProfile              `json:"usageProfiles,omitempty"`
 	Auth                 AuthMeta                    `json:"auth"`
-	// Relay is the provider part: the Advanced Custom routes a type-61
+	// Relay is the provider part: the Advanced Custom routes a type-62
 	// channel bound to the plugin serves.
 	Relay []dto.AdvancedCustomRoute `json:"relay,omitempty"`
 	// RelayDefaultOff marks, aligned with Relay, a route a channel serves only
@@ -111,7 +111,7 @@ type Meta struct {
 	RelayDefaultOff []bool `json:"relayDefaultOff,omitempty"`
 	// ConfigSchema is the schema of a request processing instance's config.
 	ConfigSchema *ConfigSchema `json:"configSchema,omitempty"`
-	// ChannelConfig is the schema of the plugin config of a type-61 channel
+	// ChannelConfig is the schema of the plugin config of a type-62 channel
 	// bound to the plugin, stored in its settings as plugin_config.
 	ChannelConfig *ConfigSchema `json:"channelConfig,omitempty"`
 	// KeyHint is the hint and example of the channel key field.
@@ -374,7 +374,7 @@ func cloneRelayRoutes(routes []dto.AdvancedCustomRoute) []dto.AdvancedCustomRout
 // Upstream kinds a plugin driver can address. Every driver speaks to its
 // vendor; a driver that also builds its own native-route URLs when the channel
 // points at another New API gateway declares UpstreamKindNewAPI in
-// meta.upstreams, which is what makes it bindable to a type-60 channel.
+// meta.upstreams, which is what makes it bindable to a type-61 channel.
 const (
 	UpstreamKindVendor = "vendor"
 	UpstreamKindNewAPI = "new_api"

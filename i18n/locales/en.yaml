@@ -28,7 +28,7 @@ user_api_keys.target_invalid: "This user is unavailable. Refresh the user list a
 user_api_keys.failed: "Unable to clear API keys. Please try again later."
 user_api_keys.incomplete: "Clearing is incomplete ({{.Count}} keys deleted). Verify again and retry to ensure all keys are revoked."
 setting.stream_validation_legacy_conflict: "A protocol-wide policy is already configured. Refresh the page and edit the stream protocol validation setting."
-cleanup.invalid_date: "Choose a past date. Keep at least 3 days of financial details and 24 hours of error logs."
+cleanup.invalid_date: "Choose a past date. Keep at least 24 hours of error logs."
 cleanup.invalid_scope: "Choose a valid log cleanup scope and try again."
 cleanup.invalid_log_date: "Choose a valid cleanup time that is not in the future."
 cleanup.disabled: "History cleanup is disabled. Ask the root administrator to enable it."

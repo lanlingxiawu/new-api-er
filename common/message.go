@@ -27,6 +27,8 @@ func NewMessage(key string, params ...map[string]any) *Message {
 	return message
 }
 
+const NetworkErrorMessage = kitutil.NetworkErrorMessage
+
 // PublicError is the error suitable for a response or a stored failure
 // shown to users. Call it at the presentation boundary so retry, auditing
 // and server logging still receive the original error.

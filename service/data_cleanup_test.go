@@ -60,7 +60,7 @@ func cleanupWorkflowDB(t *testing.T) {
 func TestDataCleanupWorkflow(t *testing.T) {
 	cleanupWorkflowDB(t)
 	ctx := context.Background()
-	before := time.Now().Add(-3 * 24 * time.Hour).Unix()
+	before := time.Now().Add(-time.Hour).Unix()
 	id := 123
 	require.NoError(t, model.DB.Create(&model.ConsumptionCost{LogId: &id, CreatedAt: before - 1, RevenueQuota: 50}).Error)
 	id2 := 124
@@ -407,18 +407,20 @@ func TestDataCleanupDates(t *testing.T) {
 		time.Date(2028, 3, 3, 12, 0, 0, 0, time.UTC),
 	} {
 		t.Run(now.Format("2006-01-02"), func(t *testing.T) {
-			for _, kind := range []string{model.CleanupLedger, model.CleanupCommission, model.CleanupErrorLogs} {
-				limit := now.Add(-3 * 24 * time.Hour).Unix()
-				if kind == model.CleanupErrorLogs {
-					limit = now.Add(-24 * time.Hour).Unix()
-				}
-				for _, before := range []int64{-1, 0, now.Unix(), now.Unix() + 1} {
+			for _, kind := range []string{model.CleanupLedger, model.CleanupCommission} {
+				for _, before := range []int64{-1, 0, now.Unix() + 1} {
 					require.Error(t, ValidateDataCleanupDate(kind, before, now))
 				}
-				require.NoError(t, ValidateDataCleanupDate(kind, limit, now))
-				require.NoError(t, ValidateDataCleanupDate(kind, limit-1, now))
-				require.Error(t, ValidateDataCleanupDate(kind, limit+1, now))
+				for _, before := range []int64{1, now.Add(-3*24*time.Hour).Unix() + 1, now.Add(-time.Second).Unix(), now.Unix()} {
+					require.NoError(t, ValidateDataCleanupDate(kind, before, now))
+				}
 			}
+			limit := now.Add(-24 * time.Hour).Unix()
+			for _, before := range []int64{-1, 0, now.Unix(), now.Unix() + 1, limit + 1} {
+				require.Error(t, ValidateDataCleanupDate(model.CleanupErrorLogs, before, now))
+			}
+			require.NoError(t, ValidateDataCleanupDate(model.CleanupErrorLogs, limit, now))
+			require.NoError(t, ValidateDataCleanupDate(model.CleanupErrorLogs, limit-1, now))
 			require.Error(t, ValidateDataCleanupDate("all", 1, now))
 		})
 	}

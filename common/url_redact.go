@@ -13,7 +13,7 @@ import (
 // x-amz-credential and the like need no entry here.
 var credentialQueryNames = []string{
 	"key", "api_key", "apikey", "api-key", "x-api-key", "x-goog-api-key",
-	"auth", "authorization", "passwd", "sig", "awsaccesskeyid",
+	"auth", "authorization", "passwd", "sig", "awsaccesskeyid", "turnstile",
 }
 
 // credentialQueryNameParts are lower-case substrings that make any query
