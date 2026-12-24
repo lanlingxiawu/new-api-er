@@ -8,7 +8,9 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-type userChannelExclusionCleanupHandler struct{}
+type userChannelExclusionCleanupHandler struct {
+	disablePaceDelay bool
+}
 
 func init() { RegisterSystemTaskHandler(userChannelExclusionCleanupHandler{}) }
 
@@ -28,7 +30,7 @@ func (userChannelExclusionCleanupHandler) Enabled() bool {
 	return len(rows) > 0
 }
 
-func (userChannelExclusionCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+func (h userChannelExclusionCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	completed := 0
 	deferred := 0
 	lastFailure := ""
@@ -98,6 +100,9 @@ func (userChannelExclusionCleanupHandler) Run(ctx context.Context, task *model.S
 				break
 			}
 			completed++
+			if h.disablePaceDelay {
+				continue
+			}
 			// Deliberately slower than relay: at most 20 users/s from its pool.
 			select {
 			case <-ctx.Done():

@@ -16,6 +16,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	rootdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -197,6 +198,7 @@ export const native = {
 			transport := client.Transport
 			client.Transport = upstream.Client().Transport
 			t.Cleanup(func() { client.Transport = transport })
+			var insertedIDs []int
 			for _, row := range []struct {
 				plugin, group, project, models, key string
 				priority                            int64
@@ -214,6 +216,7 @@ export const native = {
 				channel.SetSetting(dto.ChannelSettings{TaskPluginKey: row.plugin})
 				require.NoError(t, db.Create(&channel).Error)
 				require.NoError(t, channel.AddAbilities(db))
+				insertedIDs = append(insertedIDs, channel.Id)
 			}
 			for _, tc := range []struct {
 				route   int
@@ -251,6 +254,40 @@ export const native = {
 					assert.NotContains(t, rec.Body.String(), "private")
 				}
 			}
+
+			t.Run("user excluded channels are respected on read routes", func(t *testing.T) {
+				// Exclude primary channel (only one serving "audio"): models route must only return "chat".
+				calls.Store(0)
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				route := plugin.Meta.Routes[0]
+				c.Request = httptest.NewRequest(http.MethodGet, strings.Replace(route.Path, ":project", "demo", 1), nil)
+				c.Params = gin.Params{{Key: "s1", Value: "demo"}}
+				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+				c.Set(rootdto.UserChannelExclusionContextKey, &rootdto.UserChannelExclusionPolicy{IDs: []int{insertedIDs[0]}})
+				c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: route})
+				ReadPluginResource(c)
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				assert.JSONEq(t, `[{"id":"chat","supportsChat":true}]`, rec.Body.String())
+
+				// Exclude both demo channels: upstream read route must return 404 without calling upstream.
+				calls.Store(0)
+				rec = httptest.NewRecorder()
+				c, _ = gin.CreateTestContext(rec)
+				upstreamRoute := plugin.Meta.Routes[1]
+				c.Request = httptest.NewRequest(http.MethodGet, strings.Replace(upstreamRoute.Path, ":project", "demo", 1)+"?mode=list", nil)
+				c.Params = gin.Params{{Key: "s1", Value: "demo"}}
+				common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+				excludedBoth := []int{insertedIDs[0], insertedIDs[1]}
+				if excludedBoth[0] > excludedBoth[1] {
+					excludedBoth[0], excludedBoth[1] = excludedBoth[1], excludedBoth[0]
+				}
+				c.Set(rootdto.UserChannelExclusionContextKey, &rootdto.UserChannelExclusionPolicy{IDs: excludedBoth})
+				c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: upstreamRoute})
+				ReadPluginResource(c)
+				require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+				assert.Zero(t, calls.Load(), "excluded channels must never reach upstream")
+			})
 
 			common.MemoryCacheEnabled = true
 			t.Cleanup(func() { common.MemoryCacheEnabled = false; model.InitChannelCache() })

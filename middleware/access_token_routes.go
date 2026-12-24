@@ -293,6 +293,7 @@ var accessTokenRouteRules = map[string]accessTokenRouteRule{
 	"POST /api/user/":                                  accessTokenScopeRule("user:write"),
 	"POST /api/user/manage":                            accessTokenScopeRule("user:quota_write"),
 	"PUT /api/user/":                                   accessTokenScopeRule("user:group_ratios_write"),
+	"PUT /api/user/:id/channel-exclusions":             accessTokenScopeRule("user:channel_exclusions_write"),
 	"POST /api/user/topup/reconcile":                   accessTokenScopeRule("billing:topup_reconcile"),
 	"DELETE /api/user/:id/access_tokens":               accessTokenSessionRule,
 	"DELETE /api/user/:id/tokens":                      accessTokenSessionRule,

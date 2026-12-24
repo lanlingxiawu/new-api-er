@@ -92,7 +92,8 @@ func ReadPluginResource(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"code": "permission_denied"})
 		return
 	}
-	pin, pinnedChannel, _ := service.GetChannelConstraints(c).ResolvedPin()
+	constraints := service.GetChannelConstraints(c)
+	pin, pinnedChannel, _ := constraints.ResolvedPin()
 	if pinnedChannel && pin.ChannelId <= 0 {
 		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"code": "invalid_channel"})
 		return
@@ -101,6 +102,15 @@ func ReadPluginResource(c *gin.Context) {
 	if err != nil {
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"code": "server_error"})
 		return
+	}
+	if len(constraints.Filters) > 0 {
+		allowed := make([]model.Channel, 0, len(channels))
+		for i := range channels {
+			if ok, _ := model.ChannelSatisfiesFilters(&channels[i], "", constraints.Filters); ok {
+				allowed = append(allowed, channels[i])
+			}
+		}
+		channels = allowed
 	}
 	var policy modelListPolicy
 	if !upstream {

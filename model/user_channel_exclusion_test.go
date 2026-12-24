@@ -80,6 +80,62 @@ func TestUserChannelExclusionFilter(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestUpdateUserChannelExclusionsPersistsCompleteList(t *testing.T) {
+	requireDB(t)
+	require.NoError(t, DB.AutoMigrate(&UserChannelExclusion{}))
+	u := mkUser(t, func(u *User) { u.Quota = 123; u.AuthVersion = 1 })
+	other := mkUser(t, nil)
+	first := mkChannel(t, nil)
+	second := mkChannel(t, nil)
+	missing := nextTestID() + 100000000
+	t.Cleanup(func() {
+		DB.Where("user_id IN ?", []int{u.Id, other.Id}).Delete(&UserChannelExclusion{})
+	})
+
+	change, err := UpdateUserChannelExclusions(context.Background(), u.Id, common.RoleRootUser, []int{second.Id, first.Id, second.Id, missing})
+	require.NoError(t, err)
+	require.Equal(t, u.Id, change.UserID)
+	require.Equal(t, []int{first.Id, second.Id}, change.ExcludedChannelIDs)
+	require.Equal(t, []int{missing}, change.RemovedExcludedChannelIDs)
+	require.Equal(t, fmt.Sprintf("[%d,%d]", first.Id, second.Id), change.After)
+
+	var stored User
+	require.NoError(t, DB.First(&stored, u.Id).Error)
+	require.Equal(t, change.After, stored.ExcludedChannelIDs)
+	require.Equal(t, u.ProfileVersion+1, stored.ProfileVersion)
+	require.Equal(t, u.AuthVersion, stored.AuthVersion)
+	require.Equal(t, u.Quota, stored.Quota)
+	require.Equal(t, u.Username, stored.Username)
+	var relationIDs []int
+	require.NoError(t, DB.Model(&UserChannelExclusion{}).Where("user_id = ?", u.Id).Order("channel_id").Pluck("channel_id", &relationIDs).Error)
+	require.Equal(t, change.ExcludedChannelIDs, relationIDs)
+
+	change, err = UpdateUserChannelExclusions(context.Background(), u.Id, common.RoleRootUser, []int{second.Id})
+	require.NoError(t, err)
+	require.Equal(t, []int{second.Id}, change.ExcludedChannelIDs)
+	require.Equal(t, fmt.Sprintf("[%d,%d]", first.Id, second.Id), change.Before)
+	change, err = UpdateUserChannelExclusions(context.Background(), u.Id, common.RoleRootUser, []int{})
+	require.NoError(t, err)
+	require.Empty(t, change.ExcludedChannelIDs)
+	require.Equal(t, "[]", change.After)
+
+	_, err = UpdateUserChannelExclusions(context.Background(), u.Id, common.RoleRootUser, nil)
+	require.ErrorIs(t, err, ErrInvalidUserChannelExclusions)
+
+	_, err = UpdateUserChannelExclusions(context.Background(), u.Id, common.RoleCommonUser, []int{first.Id})
+	require.ErrorIs(t, err, ErrUserQuotaPermission)
+	require.NoError(t, DB.Model(u).Update("role", common.RoleAdminUser).Error)
+	require.NoError(t, DB.Create(&UserChannelExclusion{UserID: u.Id, ChannelID: first.Id}).Error)
+	_, err = UpdateUserChannelExclusions(context.Background(), u.Id, common.RoleAdminUser, []int{second.Id})
+	require.ErrorIs(t, err, ErrUserQuotaPermission)
+	require.NoError(t, DB.Model(&UserChannelExclusion{}).Where("user_id = ?", u.Id).Pluck("channel_id", &relationIDs).Error)
+	require.Equal(t, []int{first.Id}, relationIDs)
+	require.NoError(t, DB.First(&stored, u.Id).Error)
+	require.Equal(t, "[]", stored.ExcludedChannelIDs)
+	require.NoError(t, DB.First(&stored, other.Id).Error)
+	require.Empty(t, stored.ExcludedChannelIDs)
+}
+
 func BenchmarkParseUserChannelExclusions(b *testing.B) {
 	for _, size := range []int{0, 1, 8, 64, 256} {
 		ids := make([]int, size)

@@ -116,6 +116,80 @@ func adminTokenUserRequest(c *gin.Context) {
 	}
 }
 
+// UpdateUserChannelExclusions saves one lower-role user's complete exclusion
+// list. The web editor continues to use the general user update.
+func UpdateUserChannelExclusions(c *gin.Context) {
+	if !c.GetBool("use_access_token") {
+		writeAdminTokenUserError(c, service.ErrAdminTokenDenied)
+		return
+	}
+	route := c.Request.Method + " " + c.FullPath()
+	module := service.AdminTokenRouteModule(route)
+	if module == "" || c.GetString("admin_token_module") != module || !middleware.RequirePATPermission(c, authz.AdminMenuUsersView) {
+		writeAdminTokenUserError(c, service.ErrAdminTokenDenied)
+		return
+	}
+	if !middleware.RequirePATAccountPermission(c, authz.ChannelRead) || !middleware.RequirePATPermission(c, authz.AdminMenuChannelsView) {
+		writeAdminTokenUserError(c, service.ErrAdminTokenDenied)
+		return
+	}
+	userID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || userID <= 0 {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	var request struct {
+		ExcludedChannelIDs common.RawMessage `json:"excluded_channel_ids"`
+	}
+	if !decodeAdminTokenUserBody(c, &request, "excluded_channel_ids") {
+		return
+	}
+	ids, err := model.ParseUserChannelExclusions(string(request.ExcludedChannelIDs))
+	if err != nil {
+		writeAdminTokenUserError(c, err)
+		return
+	}
+	if ids == nil {
+		ids = []int{}
+	}
+	change, err := model.UpdateUserChannelExclusions(c.Request.Context(), userID, c.GetInt("role"), ids)
+	if err != nil {
+		writeAdminTokenUserError(c, err)
+		return
+	}
+	target := model.AuditTarget("user", change.UserID, change.Username)
+	target.Consistency = "atomic"
+	model.RequestAuditChanges(c).Add(target, model.AuditFields{"channel_exclusions": change.Before}, model.AuditFields{"channel_exclusions": change.After})
+	changedFields := []string{}
+	if change.Before != change.After {
+		changedFields = []string{"channel_exclusions"}
+	}
+	recordManageAuditForUser(c, change.UserID, change.Username, "user.update", map[string]any{
+		"id":             change.UserID,
+		"username":       change.Username,
+		"target_role":    change.UserRole,
+		"changed_fields": changedFields,
+	})
+	if err := model.PublishUserAuthCache(change.UserID); err != nil {
+		logger.LogError(c, "user channel exclusions committed but cache publication failed: "+err.Error())
+		common.ApiErrorStatus(c, 200, errors.New(i18n.T(c, i18n.MsgAdminTokenUserCommitted)), gin.H{"committed": true})
+		return
+	}
+	excluded := change.ExcludedChannelIDs
+	if excluded == nil {
+		excluded = []int{}
+	}
+	removed := change.RemovedExcludedChannelIDs
+	if removed == nil {
+		removed = []int{}
+	}
+	common.ApiSuccess(c, gin.H{
+		"id":                           change.UserID,
+		"excluded_channel_ids":         excluded,
+		"removed_excluded_channel_ids": removed,
+	})
+}
+
 func decodeAdminTokenUserBody(c *gin.Context, destination any, fields ...string) bool {
 	if c.Request.URL.RawQuery != "" {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
@@ -159,6 +233,8 @@ func writeAdminTokenUserError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrAdminTokenDenied), errors.Is(err, model.ErrUserQuotaPermission):
 		common.ApiErrorStatus(c, http.StatusForbidden, errors.New(i18n.T(c, i18n.MsgAdminTokenDenied)))
+	case errors.Is(err, model.ErrInvalidUserChannelExclusions):
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		common.ApiErrorI18n(c, i18n.MsgAdminTokenTargetMissing)
 	case errors.Is(err, model.ErrUserGroupRatiosConflict):

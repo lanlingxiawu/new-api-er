@@ -90,7 +90,8 @@ func PrepareUserChannelExclusionCleanup(ctx context.Context, channelID int, task
 		}
 		userID = relation.UserID
 		var user User
-		err = tx.Unscoped().Select("id", "profile_version").First(&user, userID).Error
+		// Lock the user row before deleting the relation row to match ReplaceUserChannelExclusions lock order.
+		err = lockForUpdate(tx).Unscoped().Select("id", "profile_version").First(&user, userID).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}

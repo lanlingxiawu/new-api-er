@@ -72,14 +72,20 @@ func TestUserChannelExclusionCleanupWorker(t *testing.T) {
 			truncate(t)
 			channelID := 973000 + count
 			var userIDs []int
-			for i := range count {
-				u := model.User{Username: svcUniq("exclusion-worker"), AffCode: svcUniq("aff"), Password: "test", Quota: 700, ExcludedChannelIDs: fmt.Sprintf("[%d]", channelID)}
-				require.NoError(t, model.DB.Create(&u).Error)
-				userIDs = append(userIDs, u.Id)
-				require.NoError(t, model.DB.Create(&model.UserChannelExclusion{UserID: u.Id, ChannelID: channelID}).Error)
-				if i == 0 {
-					require.NoError(t, model.DB.Delete(&u).Error)
-				} // Include soft-deleted users.
+			if count > 0 {
+				users := make([]model.User, count)
+				for i := range count {
+					users[i] = model.User{Username: svcUniq("exclusion-worker"), AffCode: svcUniq("aff"), Password: "test", Quota: 700, ExcludedChannelIDs: fmt.Sprintf("[%d]", channelID)}
+				}
+				require.NoError(t, model.DB.CreateInBatches(&users, 50).Error)
+				exclusions := make([]model.UserChannelExclusion, count)
+				userIDs = make([]int, count)
+				for i := range count {
+					userIDs[i] = users[i].Id
+					exclusions[i] = model.UserChannelExclusion{UserID: users[i].Id, ChannelID: channelID}
+				}
+				require.NoError(t, model.DB.CreateInBatches(&exclusions, 50).Error)
+				require.NoError(t, model.DB.Delete(&users[0]).Error) // Include soft-deleted users.
 			}
 			require.NoError(t, model.DB.Create(&model.UserChannelExclusionCleanup{ChannelID: channelID, NextAttemptAt: -1}).Error)
 			t.Cleanup(func() {
@@ -89,7 +95,7 @@ func TestUserChannelExclusionCleanupWorker(t *testing.T) {
 					model.DB.Unscoped().Where("id IN ?", userIDs).Delete(&model.User{})
 				}
 			})
-			handler := userChannelExclusionCleanupHandler{}
+			handler := userChannelExclusionCleanupHandler{disablePaceDelay: true}
 			require.True(t, handler.Enabled())
 			for run := range 2 {
 				task, err := model.CreateSystemTask(handler.Type(), nil, nil)

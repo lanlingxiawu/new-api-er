@@ -81,6 +81,7 @@ var accessTokenStaticResources = []AccessTokenResource{
 		accessTokenEdit("Create, edit, disable, and delete users, and reset their security settings."),
 		{Action: "quota_write", LabelKey: "Allow balance changes", DescriptionKey: "Add, subtract, or set a user's balance without per-operation verification. Requires the Users menu."},
 		{Action: "group_ratios_write", LabelKey: "Allow exclusive ratio changes", DescriptionKey: "Change only a user's exclusive group ratios without per-operation verification. Requires the Users menu."},
+		{Action: "channel_exclusions_write", LabelKey: "Allow user channel exclusions", DescriptionKey: "Replace one user's excluded channel list without per-operation verification. Requires the Users and Channels menus."},
 		{Action: "employee_assign", LabelKey: "Allow employee assignment", DescriptionKey: "Assign, change, or remove a customer's employee without per-operation verification. Requires the Users and Employees menus."},
 		{Action: "employee_read", LabelKey: "Allow employee selection", DescriptionKey: "View employee IDs, names, and status for assignment. Requires the Users and Employees menus."},
 	}},
@@ -165,6 +166,11 @@ func AccessTokenCatalog(userID, role int) []AccessTokenCatalogGroup {
 					capability = authz.ActionUsersQuota
 				case "user:group_ratios_write":
 					capability = authz.ActionUsersGroupRatios
+				case "user:channel_exclusions_write":
+					if !current[authz.AdminMenuChannelsView] || !current[authz.ChannelRead] {
+						return true
+					}
+					capability = authz.ActionUsersChannelExclusions
 				case "user:employee_assign":
 					if !current[authz.AdminMenuEmployeesView] {
 						return true

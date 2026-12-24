@@ -221,6 +221,7 @@ func SetApiRouter(router *gin.Engine) {
 				adminRoute.POST("/", controller.CreateUser)
 				adminRoute.POST("/manage", controller.ManageUser)
 				adminRoute.PUT("/", controller.UpdateUser)
+				adminRoute.PUT("/:id/channel-exclusions", middleware.RequirePermission(authz.AdminMenuChannelsView), controller.UpdateUserChannelExclusions)
 				adminRoute.DELETE("/:id", controller.DeleteUser)
 				adminRoute.DELETE("/:id/tokens", middleware.DisableCache(), middleware.UserCriticalRateLimit(), controller.AdminClearUserAPIKeys)
 				adminRoute.DELETE("/:id/access_tokens", middleware.DisableCache(), middleware.UserCriticalRateLimit(), controller.AdminClearUserAccessTokens)

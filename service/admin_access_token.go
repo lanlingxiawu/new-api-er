@@ -49,6 +49,8 @@ func AdminTokenRouteModule(route string) string {
 		return authz.ActionUsersQuota
 	case "PUT /api/user/":
 		return authz.ActionUsersGroupRatios
+	case "PUT /api/user/:id/channel-exclusions":
+		return authz.ActionUsersChannelExclusions
 	case "POST /api/admin/employee/:id/assign-customer", "DELETE /api/admin/employee/:id/customer/:user_id":
 		return authz.ActionUsersEmployee
 	case "POST /api/user/topup/reconcile":

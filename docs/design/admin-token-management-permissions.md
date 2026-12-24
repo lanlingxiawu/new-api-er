@@ -35,11 +35,12 @@ PAT 包括 nap_ 令牌及历史管理令牌，网页登录的短期 dashboard ac
 | users_list | 精准查询单个用户（保留原存储键） |
 | users_quota | 修改金额 |
 | users_group_ratios | 修改专属倍率 |
+| users_channel_exclusions | 修改一名低角色用户的排除渠道。见 [管理令牌自动化配置用户排除渠道](admin-token-user-channel-exclusions.md) |
 | users_employee | 分配、更换或解除员工归属 |
 | topups_reconcile | 按精确订单号核实支付后补发 |
 | channels_owned | 本人创建渠道的已支持功能 |
 
-七项默认 false，不加入角色基线；仅当前普通管理员的显式用户 allow 生效。不存在、deny、异常效果、受限旧策略或冲突 deny 均拒绝，root 无自动放行。本资源不能成为 PAT 可授予 scope。新增分项不自动授予旧只读令牌。
+表中动作默认 false，不加入角色基线；仅当前普通管理员的显式用户 allow 生效。`users_channel_exclusions` 于 2026-12-19 加入，同样默认关闭，不会授予已有令牌。不存在、deny、异常效果、受限旧策略或冲突 deny 均拒绝，root 无自动放行。本资源不能成为 PAT 可授予 scope。新增分项不自动授予旧只读令牌。
 
 仅 root 的真实网页登录会话可编辑，沿用管理员修改的安全验证；在其他用户字段写入前校验资格。省略整个资源或其中动作保留原值，false 显式关闭。关闭 use 保留分项；重新开启后，有效 PAT 恢复原 scopes 与当前许可的交集。疑似泄露应撤销令牌，不能用关开代替换令牌。
 

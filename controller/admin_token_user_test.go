@@ -244,3 +244,178 @@ func TestAdminTokenUserAutomationWithoutSessionOrProof(t *testing.T) {
 	response = accessTokenRequest(router, "POST", "/api/user/manage", writeOnly, "", body)
 	require.Equal(t, http.StatusForbidden, response.Code, "revocation must take effect without reloading a local snapshot")
 }
+
+func TestAdminTokenUserChannelExclusions(t *testing.T) {
+	actor := setupAdminTokenAutomation(t)
+	db := model.DB
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.UserChannelExclusion{}, &model.UserChannelExclusionCleanup{}))
+	require.NoError(t, authz.SetUserPermissionsInTx(db, actor.Id, authz.PermissionsMap{
+		authz.ResourceAdminAccessToken: {authz.ActionUse: true, authz.ActionUsersChannelExclusions: true},
+	}))
+	target := model.User{Username: "exclusion-target", DisplayName: "keep-name", Password: "keep-password", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", Quota: 123, AuthVersion: 1, AffCode: "exclusion-target"}
+	require.NoError(t, db.Create(&target).Error)
+	channels := []model.Channel{
+		{Name: "exclusion-first", Key: "first-secret", Models: "model-a", Group: "default", Status: common.ChannelStatusEnabled},
+		{Name: "exclusion-second", Key: "second-secret", Models: "model-a", Group: "default", Status: common.ChannelStatusEnabled},
+	}
+	for i := range channels {
+		require.NoError(t, db.Create(&channels[i]).Error)
+	}
+	missing := channels[1].Id + 100000000
+	granted, err := service.NormalizeAccessTokenScopes(actor.Id, actor.Role, []string{"user:channel_exclusions_write"})
+	require.NoError(t, err)
+	raw, _ := createScopedAccessToken(t, actor.Id, common.GetTimestamp()+3600, granted...)
+	router := gin.New()
+	router.Use(middleware.RequestId(), middleware.AccessTokenAudit())
+	users := router.Group("/api/user", middleware.AdminAuth(), middleware.RequirePermission(authz.AdminMenuUsersView))
+	users.PUT("/:id/channel-exclusions", middleware.RequirePermission(authz.AdminMenuChannelsView), UpdateUserChannelExclusions)
+	users.PUT("/", UpdateUser)
+	path := fmt.Sprintf("/api/user/%d/channel-exclusions", target.Id)
+
+	response := accessTokenRequest(router, http.MethodPut, path, raw, "", fmt.Sprintf(`{"excluded_channel_ids":[%d,%d,%d,%d]}`, channels[1].Id, channels[0].Id, channels[1].Id, missing))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var result struct {
+		Success bool `json:"success"`
+		Data    struct {
+			ID                        int   `json:"id"`
+			ExcludedChannelIDs        []int `json:"excluded_channel_ids"`
+			RemovedExcludedChannelIDs []int `json:"removed_excluded_channel_ids"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+	require.True(t, result.Success, response.Body.String())
+	require.Equal(t, target.Id, result.Data.ID)
+	require.Equal(t, []int{channels[0].Id, channels[1].Id}, result.Data.ExcludedChannelIDs)
+	require.Equal(t, []int{missing}, result.Data.RemovedExcludedChannelIDs)
+	require.NotContains(t, response.Body.String(), "secret")
+	var stored model.User
+	require.NoError(t, db.First(&stored, target.Id).Error)
+	require.Equal(t, fmt.Sprintf("[%d,%d]", channels[0].Id, channels[1].Id), stored.ExcludedChannelIDs)
+	require.Equal(t, target.ProfileVersion+1, stored.ProfileVersion)
+	require.Equal(t, target.AuthVersion, stored.AuthVersion)
+	require.Equal(t, target.Quota, stored.Quota)
+	require.Equal(t, target.DisplayName, stored.DisplayName)
+	require.Equal(t, target.Password, stored.Password)
+	var relationIDs []int
+	require.NoError(t, db.Model(&model.UserChannelExclusion{}).Where("user_id = ?", target.Id).Order("channel_id").Pluck("channel_id", &relationIDs).Error)
+	require.Equal(t, result.Data.ExcludedChannelIDs, relationIDs)
+
+	response = accessTokenRequest(router, http.MethodPut, path, raw, "", fmt.Sprintf(`{"excluded_channel_ids":[%d]}`, channels[1].Id))
+	require.Contains(t, response.Body.String(), `"success":true`, response.Body.String())
+	require.NoError(t, db.First(&stored, target.Id).Error)
+	require.Equal(t, fmt.Sprintf("[%d]", channels[1].Id), stored.ExcludedChannelIDs)
+
+	tooMany := make([]int, model.MaxUserChannelExclusions+1)
+	for i := range tooMany {
+		tooMany[i] = i + 1
+	}
+	tooManyRaw, err := common.Marshal(map[string]any{"excluded_channel_ids": tooMany})
+	require.NoError(t, err)
+	oversizedField := fmt.Sprintf(`{"excluded_channel_ids":[%s%d]}`, strings.Repeat(" ", model.MaxUserChannelExclusionBytes), channels[0].Id)
+	invalidBodies := []string{
+		`{}`,
+		`{"excluded_channel_ids":null}`,
+		`{"excluded_channel_ids":[null]}`,
+		`{"excluded_channel_ids":[0]}`,
+		`{"excluded_channel_ids":[-1]}`,
+		`{"excluded_channel_ids":[1.2]}`,
+		`{"excluded_channel_ids":["1"]}`,
+		`{"excluded_channel_ids":[],"extra":true}`,
+		`{"excluded_channel_ids":[1],"excluded_channel_ids":[2]}`,
+		string(tooManyRaw),
+		oversizedField,
+	}
+	for _, body := range invalidBodies {
+		response = accessTokenRequest(router, http.MethodPut, path, raw, "", body)
+		require.Contains(t, response.Body.String(), `"success":false`, body)
+	}
+	response = accessTokenRequest(router, http.MethodPut, path+"?extra=1", raw, "", `{"excluded_channel_ids":[]}`)
+	require.Contains(t, response.Body.String(), `"success":false`)
+	require.NoError(t, db.First(&stored, target.Id).Error)
+	require.Equal(t, fmt.Sprintf("[%d]", channels[1].Id), stored.ExcludedChannelIDs)
+
+	// Idempotent repeat save keeps projection and profile_version intact, and records empty changed_fields.
+	repeatVersion := stored.ProfileVersion
+	response = accessTokenRequest(router, http.MethodPut, path, raw, "", fmt.Sprintf(`{"excluded_channel_ids":[%d]}`, channels[1].Id))
+	require.Contains(t, response.Body.String(), `"success":true`, response.Body.String())
+	require.NoError(t, db.First(&stored, target.Id).Error)
+	require.Equal(t, repeatVersion, stored.ProfileVersion)
+
+	// Browser dashboard sessions never call this PAT-only endpoint.
+	_, actorJWT := createAccessTokenTestSession(t, actor.Id, "exclusion-browser-session")
+	response = accessTokenRequest(router, http.MethodPut, path, actorJWT, "", `{"excluded_channel_ids":[]}`)
+	require.Equal(t, http.StatusForbidden, response.Code)
+
+	// Nonexistent and soft-deleted targets fail cleanly without modifying exclusions.
+	response = accessTokenRequest(router, http.MethodPut, fmt.Sprintf("/api/user/%d/channel-exclusions", target.Id+999999), raw, "", `{"excluded_channel_ids":[]}`)
+	require.Contains(t, response.Body.String(), `"success":false`)
+	deletedUser := model.User{Username: "exclusion-deleted", Password: "keep", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "exclusion-deleted"}
+	require.NoError(t, db.Create(&deletedUser).Error)
+	require.NoError(t, db.Delete(&deletedUser).Error)
+	response = accessTokenRequest(router, http.MethodPut, fmt.Sprintf("/api/user/%d/channel-exclusions", deletedUser.Id), raw, "", `{"excluded_channel_ids":[]}`)
+	require.Contains(t, response.Body.String(), `"success":false`)
+
+	for _, scope := range []string{"user:group_ratios_write", "user:write", "channel:read"} {
+		otherScope, _ := createScopedAccessToken(t, actor.Id, common.GetTimestamp()+3600, scope)
+		response = accessTokenRequest(router, http.MethodPut, path, otherScope, "", `{"excluded_channel_ids":[]}`)
+		require.Equal(t, http.StatusForbidden, response.Code, scope)
+	}
+
+	// Targeting an equal/higher role with real channel IDs must leave their exclusions untouched.
+	require.NoError(t, db.Create(&model.UserChannelExclusion{UserID: actor.Id, ChannelID: channels[0].Id}).Error)
+	require.NoError(t, db.Model(actor).Update("excluded_channel_ids", fmt.Sprintf("[%d]", channels[0].Id)).Error)
+	response = accessTokenRequest(router, http.MethodPut, fmt.Sprintf("/api/user/%d/channel-exclusions", actor.Id), raw, "", fmt.Sprintf(`{"excluded_channel_ids":[%d]}`, channels[1].Id))
+	require.Equal(t, http.StatusForbidden, response.Code)
+	var actorRel []int
+	require.NoError(t, db.Model(&model.UserChannelExclusion{}).Where("user_id = ?", actor.Id).Pluck("channel_id", &actorRel).Error)
+	require.Equal(t, []int{channels[0].Id}, actorRel)
+
+	catalogHasExclusion := func() bool {
+		for _, group := range service.AccessTokenCatalog(actor.Id, actor.Role) {
+			for _, res := range group.Resources {
+				if res.Resource != "user" {
+					continue
+				}
+				for _, action := range res.Actions {
+					if action.Action == "channel_exclusions_write" {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	require.True(t, catalogHasExclusion())
+
+	for _, tc := range []struct {
+		name       string
+		permission authz.Permission
+	}{
+		{name: "management capability", permission: authz.Permission{Resource: authz.ResourceAdminAccessToken, Action: authz.ActionUsersChannelExclusions}},
+		{name: "management use", permission: authz.Permission{Resource: authz.ResourceAdminAccessToken, Action: authz.ActionUse}},
+		{name: "channel read", permission: authz.ChannelRead},
+		{name: "channels menu", permission: authz.AdminMenuChannelsView},
+		{name: "users menu", permission: authz.AdminMenuUsersView},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.permission.Resource == authz.ResourceAdminAccessToken {
+				require.NoError(t, authz.SetUserPermissionsInTx(db, actor.Id, authz.PermissionsMap{authz.ResourceAdminAccessToken: {tc.permission.Action: false}}))
+			} else {
+				require.NoError(t, authz.SetUserPermissionsInTx(db, actor.Id, authz.PermissionsMap{tc.permission.Resource: {tc.permission.Action: false}}))
+			}
+			require.False(t, catalogHasExclusion())
+			response = accessTokenRequest(router, http.MethodPut, path, raw, "", `{"excluded_channel_ids":[]}`)
+			require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
+			if tc.permission.Resource == authz.ResourceAdminAccessToken {
+				require.NoError(t, authz.SetUserPermissionsInTx(db, actor.Id, authz.PermissionsMap{authz.ResourceAdminAccessToken: {tc.permission.Action: true}}))
+			} else {
+				require.NoError(t, db.Where("v0 = ? AND v1 = ? AND v2 = ?", authz.UserSubject(actor.Id), tc.permission.Resource, tc.permission.Action).Delete(&model.CasbinRule{}).Error)
+			}
+			require.NoError(t, authz.ReloadPolicy())
+			require.True(t, catalogHasExclusion())
+		})
+	}
+	response = accessTokenRequest(router, http.MethodPut, path, raw, "", `{"excluded_channel_ids":[]}`)
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	require.Contains(t, response.Body.String(), `"excluded_channel_ids":[]`, response.Body.String())
+}

@@ -73,14 +73,27 @@ func enforceAdminAccessToken(c *gin.Context, lookup *accessTokenLookup, minRole 
 	return false
 }
 
-// RequirePATPermission keeps field/action checks at the same boundary as the
-// account permission, including sensitive branches inside existing handlers.
-func RequirePATPermission(c *gin.Context, p authz.Permission) bool {
+// RequirePATAccountPermission checks an account prerequisite without granting
+// the corresponding action to the PAT. PAT checks use the primary-database
+// grants captured by enforceAdminAccessToken for this request.
+func RequirePATAccountPermission(c *gin.Context, p authz.Permission) bool {
 	if !c.GetBool("use_access_token") {
 		return authz.Can(c.GetInt("id"), c.GetInt("role"), p)
 	}
 	value, _ := c.Get("admin_token_permissions")
 	grants, _ := value.(map[authz.Permission]bool)
+	return grants[p]
+}
+
+// RequirePATPermission keeps field/action checks at the same boundary as the
+// account permission, including sensitive branches inside existing handlers.
+func RequirePATPermission(c *gin.Context, p authz.Permission) bool {
+	if !RequirePATAccountPermission(c, p) {
+		return false
+	}
+	if !c.GetBool("use_access_token") {
+		return true
+	}
 	// Menu access is an account requirement, not a second token scope.
-	return grants[p] && (p == authz.AdminMenuChannelsView || p == authz.AdminMenuUsersView || p == authz.AdminMenuEmployeesView || service.AccessTokenScopeGranted(c.GetStringSlice("access_token_scopes"), service.AccessTokenScopeOf(p)))
+	return p == authz.AdminMenuChannelsView || p == authz.AdminMenuUsersView || p == authz.AdminMenuEmployeesView || service.AccessTokenScopeGranted(c.GetStringSlice("access_token_scopes"), service.AccessTokenScopeOf(p))
 }
