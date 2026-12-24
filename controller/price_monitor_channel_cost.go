@@ -86,14 +86,25 @@ type PriceMonitorChannelCost struct {
 	// 渠道 ID 不变但换了上游地址或密钥时，旧倍率不再代表这个渠道，必须作废重取，
 	// 否则刷新间隔乃至最长沿用期内都拿旧倍率判亏损、算保本价。
 	SourceFingerprint string `json:"source_fingerprint,omitempty"`
-	// PeakMultiplier / PeakWindow：sub2api 分组设了高峰倍率时，UpstreamRatio 已按高峰时段
-	// 的倍率计（最坏情况），这里记下高峰倍率与时段供页面说明。
-	PeakMultiplier      *float64 `json:"peak_multiplier,omitempty"`
-	PeakWindow          string   `json:"peak_window,omitempty"`
-	CostRatio           float64  `json:"cost_ratio"`
-	CostRatioConfigured bool     `json:"cost_ratio_configured"`
-	Status              string   `json:"status"`
-	Deviation           *float64 `json:"deviation,omitempty"`
+	// PeakMultiplier / PeakWindow：sub2api 分组设了高峰倍率时，UpstreamRatio 按基础倍率与
+	// 成本监控对齐，EffectiveUpstreamRatio 按高峰最坏倍率用于亏损判定与保本下限。
+	EffectiveUpstreamRatio *float64                      `json:"effective_upstream_ratio,omitempty"`
+	PeakMultiplier         *float64                      `json:"peak_multiplier,omitempty"`
+	PeakWindow             string                        `json:"peak_window,omitempty"`
+	NextKeyCursor          int                           `json:"next_key_cursor,omitempty"`
+	KeyObservations        []upstreamKeyRatioObservation `json:"key_observations,omitempty"`
+	CostRatio              float64                       `json:"cost_ratio"`
+	CostRatioConfigured    bool                          `json:"cost_ratio_configured"`
+	Status                 string                        `json:"status"`
+	Deviation              *float64                      `json:"deviation,omitempty"`
+}
+
+// effectiveUpstreamRatio 返回亏损判定与保本下限使用的上游倍率：存在高峰最坏倍率时取它，否则取基础倍率。
+func (c PriceMonitorChannelCost) effectiveUpstreamRatio() *float64 {
+	if c.EffectiveUpstreamRatio != nil {
+		return c.EffectiveUpstreamRatio
+	}
+	return c.UpstreamRatio
 }
 
 // priceMonitorCostRatioEpsilon 只吸收浮点运算误差（如 (0.1+0.2)/0.3−1 约为 2e-16 而不是 0），不是业务容差：
@@ -159,39 +170,57 @@ func countPriceMonitorCostRatioMismatch(costs map[string]PriceMonitorChannelCost
 
 // priceMonitorRatioObservation 是一次获取的结果；ok 为假时 reason 说明原因。
 type priceMonitorRatioObservation struct {
-	ok     bool
-	group  string
-	groups []string
-	ratio  float64
-	source string
-	reason string
-	kind   string
+	ok             bool
+	group          string
+	groups         []string
+	ratio          float64
+	worstCaseRatio *float64
+	source         string
+	reason         string
+	kind           string
 	// 只有 sub2api 分组设了高峰倍率时才有。
 	peakMultiplier *float64
 	peakWindow     string
+	nextKeyCursor  int
+	keys           []upstreamKeyRatioObservation
+}
+
+type upstreamRatioRotationStateKey struct{}
+
+func withUpstreamRatioRotationState(ctx context.Context, state upstreamRatioRotationState) context.Context {
+	return context.WithValue(ctx, upstreamRatioRotationStateKey{}, state)
+}
+
+func upstreamRatioRotationStateFrom(ctx context.Context) upstreamRatioRotationState {
+	state, _ := ctx.Value(upstreamRatioRotationStateKey{}).(upstreamRatioRotationState)
+	return state
 }
 
 // priceMonitorUpstreamRatioFetcher 是几种取数方式的接缝，便于测试替换。
 type priceMonitorUpstreamRatioFetcher struct {
-	official func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation
-	sub2api  func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation
-	log      func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation
+	official      func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation
+	sub2api       func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation
+	log           func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation
+	logWithBudget func(ctx context.Context, channel *model.Channel, maxAttempts int) (priceMonitorRatioObservation, int)
 }
 
 // newPriceMonitorUpstreamRatioFetcher 为一轮巡检建立取数器：同一上游账号的令牌列表与
 // 分组倍率在本轮内只取一次；每个上游请求受 timeout 约束。
 // sub2apiRun 是本轮与价格步骤共用的 sub2api 取数（密钥答复在两步间复用）；nil 时新开一次。
 func newPriceMonitorUpstreamRatioFetcher(timeout time.Duration, sub2apiRun *priceMonitorSub2APIRun) priceMonitorUpstreamRatioFetcher {
-	official := &priceMonitorOfficialResolver{timeout: timeout, accounts: map[string]*priceMonitorAccount{}}
-	sub2api := newPriceMonitorSub2APIProber(timeout, sub2apiRun)
+	collector := newUpstreamRatioCollector(timeout, sub2apiRun)
 	return priceMonitorUpstreamRatioFetcher{
-		official: official.fetch,
-		sub2api:  sub2api.fetch,
-		log: func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
-			callCtx, cancel := context.WithTimeout(ctx, timeout)
-			defer cancel()
-			return fetchPriceMonitorLogGroupRatio(callCtx, channel)
+		official: func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
+			return collector.collectNewAPI(ctx, channel, upstreamRatioRotationStateFrom(ctx))
 		},
+		sub2api: func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
+			return collector.collectSub2API(ctx, channel, upstreamRatioRotationStateFrom(ctx), priceMonitorSub2APIRatioLimit)
+		},
+		log: func(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
+			obs, _ := collector.collectLog(ctx, channel, 1)
+			return obs
+		},
+		logWithBudget: collector.collectLog,
 	}
 }
 
@@ -204,11 +233,7 @@ func priceMonitorHasAccountCredential(channel *model.Channel) bool {
 
 // priceMonitorRatioHost 是日志配额的计数单位：官方按 IP 限流，同一上游主机共享配额。
 func priceMonitorRatioHost(channel *model.Channel) string {
-	parsed, err := url.Parse(strings.TrimSpace(channel.GetBaseURL()))
-	if err != nil || parsed.Host == "" {
-		return strings.TrimSpace(channel.GetBaseURL())
-	}
-	return strings.ToLower(parsed.Host)
+	return upstreamCollectionHost(channel, false)
 }
 
 // priceMonitorRatioSourceFingerprint 摘要决定"取到哪个上游的哪个倍率"的渠道配置：类型、
@@ -238,6 +263,10 @@ func priceMonitorRatioSourceFingerprint(channel *model.Channel) string {
 // 每个上游主机每轮最多 UpstreamLogQueriesPerHost 次，按上次尝试最早的优先。
 // 刷新间隔内沿用上一轮结果；新取数失败时，未过期的旧结果继续使用。
 func resolvePriceMonitorUpstreamRatios(ctx context.Context, channels []*model.Channel, sourceNames map[int]string, previous map[string]PriceMonitorChannelCost, setting price_monitor_setting.PriceMonitorSetting, now time.Time, fetcher priceMonitorUpstreamRatioFetcher) map[string]PriceMonitorChannelCost {
+	return resolvePriceMonitorUpstreamRatiosWithMonitors(ctx, channels, sourceNames, previous, nil, setting, now, fetcher)
+}
+
+func resolvePriceMonitorUpstreamRatiosWithMonitors(ctx context.Context, channels []*model.Channel, sourceNames map[int]string, previous map[string]PriceMonitorChannelCost, monitors map[int]*model.ChannelCostMonitor, setting price_monitor_setting.PriceMonitorSetting, now time.Time, fetcher priceMonitorUpstreamRatioFetcher) map[string]PriceMonitorChannelCost {
 	refresh := time.Duration(setting.UpstreamRatioRefreshHours) * time.Hour
 	maxAge := time.Duration(setting.UpstreamRatioMaxAgeDays) * 24 * time.Hour
 	result := make(map[string]PriceMonitorChannelCost, len(channels))
@@ -272,11 +301,17 @@ func resolvePriceMonitorUpstreamRatios(ctx context.Context, channels []*model.Ch
 			result[key] = cost
 			continue
 		}
+		if projected, ok := projectCostMonitorToPriceMonitorCost(channel, sourceKey, monitors[channel.Id], fingerprint); ok {
+			if now.Sub(time.Unix(projected.ObservedAt, 0)) <= maxAge && projected.ObservedAt >= cost.ObservedAt {
+				cost = projected
+			}
+		}
 		result[key] = cost
 		if cost.AttemptedAt > 0 && now.Sub(time.Unix(cost.AttemptedAt, 0)) < refresh {
 			continue
 		}
-		host := priceMonitorRatioHost(channel)
+		preferAccountURL := channel.Type != constant.ChannelTypeSub2API && cost.UpstreamKind != priceMonitorUpstreamKindSub2API && priceMonitorHasAccountCredential(channel)
+		host := upstreamCollectionHost(channel, preferAccountURL)
 		dueByHost[host] = append(dueByHost[host], channel)
 	}
 
@@ -306,24 +341,43 @@ func resolvePriceMonitorUpstreamRatios(ctx context.Context, channels []*model.Ch
 			}()
 			for host := range hosts {
 				logBudget := setting.UpstreamLogQueriesPerHost
+				hostRateLimited := false
 				for _, channel := range dueByHost[host] {
 					if ctx.Err() != nil {
 						return
 					}
 					key := strconv.Itoa(channel.Id)
+					if hostRateLimited {
+						mu.Lock()
+						cost := result[key]
+						applyPriceMonitorRatioObservation(&cost, priceMonitorRatioObservation{reason: priceMonitorRatioReasonWaiting}, now)
+						result[key] = cost
+						mu.Unlock()
+						continue
+					}
 					mu.Lock()
-					kind := result[key].UpstreamKind
+					current := result[key]
+					kind := current.UpstreamKind
+					rotation := upstreamRatioRotationState{
+						NextKeyCursor: current.NextKeyCursor,
+						Keys:          current.KeyObservations,
+					}
 					mu.Unlock()
-					observation, usedLog, rateLimited := resolvePriceMonitorChannelRatio(ctx, channel, kind, logBudget > 0, setting.UpstreamLogQueriesPerHost > 0, fetcher)
+					channelCtx := withUpstreamRatioRotationState(ctx, rotation)
+					observation, usedLogs, rateLimited := resolvePriceMonitorChannelRatioWithBudget(channelCtx, channel, kind, logBudget, setting.UpstreamLogQueriesPerHost > 0, fetcher)
 					// 预算用完时进行中的请求被取消，失败不是上游的问题：丢弃，不记为已尝试，下一轮优先。
 					if ctx.Err() != nil {
 						return
 					}
-					if usedLog {
-						logBudget--
+					if usedLogs > 0 {
+						logBudget -= usedLogs
+						if logBudget < 0 {
+							logBudget = 0
+						}
 					}
 					if rateLimited {
 						logBudget = 0
+						hostRateLimited = true
 					}
 					mu.Lock()
 					cost := result[key]
@@ -346,49 +400,71 @@ func resolvePriceMonitorUpstreamRatios(ctx context.Context, channels []*model.Ch
 // kind 是上一轮识别出的上游网关。logAllowed 表示本轮该主机还有日志配额；logsEnabled 表示
 // 日志补充是否开启。
 func resolvePriceMonitorChannelRatio(ctx context.Context, channel *model.Channel, kind string, logAllowed, logsEnabled bool, fetcher priceMonitorUpstreamRatioFetcher) (observation priceMonitorRatioObservation, usedLog bool, rateLimited bool) {
+	budget := 0
+	if logAllowed {
+		budget = 1
+	}
+	obs, usedLogs, limited := resolvePriceMonitorChannelRatioWithBudget(ctx, channel, kind, budget, logsEnabled, fetcher)
+	return obs, usedLogs > 0, limited
+}
+
+func resolvePriceMonitorChannelRatioWithBudget(ctx context.Context, channel *model.Channel, kind string, logBudget int, logsEnabled bool, fetcher priceMonitorUpstreamRatioFetcher) (observation priceMonitorRatioObservation, usedLogs int, rateLimited bool) {
 	if channel.Type == constant.ChannelTypeSub2API || kind == priceMonitorUpstreamKindSub2API {
 		// sub2api 没有 new-api 的日志接口，不往下补。
 		observation = fetcher.sub2api(ctx, channel)
-		return observation, false, observation.reason == priceMonitorRatioReasonRateLimited
+		return observation, 0, observation.reason == priceMonitorRatioReasonRateLimited
 	}
 	official := priceMonitorRatioObservation{reason: priceMonitorRatioReasonNoSource}
 	if priceMonitorHasAccountCredential(channel) {
 		official = fetcher.official(ctx, channel)
 		if official.ok {
 			official.kind = priceMonitorUpstreamKindNewAPI
-			return official, false, false
+			return official, 0, false
+		}
+		if official.reason == priceMonitorRatioReasonRateLimited {
+			return official, 0, true
 		}
 	}
 	// 官方接口给出了与密钥相关的答复（密钥不在账号下、auto 分组等）说明上游就是 new-api，不必再问 sub2api。
 	if kind != priceMonitorUpstreamKindNewAPI && (official.reason == priceMonitorRatioReasonNoSource || official.reason == priceMonitorRatioReasonNotSupported) {
 		// 取到倍率，或失败但响应确认上游就是 sub2api（例如密钥未分配分组）：以 sub2api 的结果为准，
 		// 不再去问 new-api 的日志（sub2api 没有），页面也显示 sub2api 给出的原因。
-		if fromSub2API := fetcher.sub2api(ctx, channel); fromSub2API.ok || fromSub2API.kind == priceMonitorUpstreamKindSub2API {
-			return fromSub2API, false, fromSub2API.reason == priceMonitorRatioReasonRateLimited
+		if fromSub2API := fetcher.sub2api(ctx, channel); fromSub2API.ok || fromSub2API.kind == priceMonitorUpstreamKindSub2API || fromSub2API.reason == priceMonitorRatioReasonRateLimited {
+			return fromSub2API, 0, fromSub2API.reason == priceMonitorRatioReasonRateLimited
 		}
 	}
-	if !logAllowed {
+	if logBudget <= 0 {
 		// 日志补充开着、只是本轮配额用完：排队，下一轮优先（不必等一个刷新间隔）。
 		// 日志补充关闭时没有别的来源，报官方接口的原因（没配令牌即 no_source）。
 		if logsEnabled {
 			official.reason = priceMonitorRatioReasonWaiting
 		}
-		return official, false, false
+		return official, 0, false
 	}
-	fromLog := fetcher.log(ctx, channel)
+	var fromLog priceMonitorRatioObservation
+	if fetcher.logWithBudget != nil {
+		fromLog, usedLogs = fetcher.logWithBudget(ctx, channel, logBudget)
+	} else {
+		fromLog = fetcher.log(ctx, channel)
+		usedLogs = 1
+	}
 	if fromLog.ok {
 		fromLog.kind = priceMonitorUpstreamKindNewAPI
-		return fromLog, true, false
+		return fromLog, usedLogs, false
 	}
 	rateLimited = fromLog.reason == priceMonitorRatioReasonRateLimited
 	// 官方接口的失败原因比日志更具体（例如密钥不属于该账号），优先报告它。
 	if official.reason != priceMonitorRatioReasonNoSource {
-		return official, true, rateLimited
+		return official, usedLogs, rateLimited
 	}
-	return fromLog, true, rateLimited
+	return fromLog, usedLogs, rateLimited
 }
 
 func applyPriceMonitorRatioObservation(cost *PriceMonitorChannelCost, observation priceMonitorRatioObservation, now time.Time) {
+	if len(observation.keys) > 0 {
+		cost.KeyObservations = observation.keys
+		cost.NextKeyCursor = observation.nextKeyCursor
+	}
 	// 排队等配额、被上游限流的渠道不算尝试过：下一轮优先重试，而不是等一个刷新间隔。
 	if observation.reason == priceMonitorRatioReasonWaiting || observation.reason == priceMonitorRatioReasonRateLimited {
 		if cost.UpstreamRatio == nil || observation.reason == priceMonitorRatioReasonRateLimited {
@@ -397,15 +473,19 @@ func applyPriceMonitorRatioObservation(cost *PriceMonitorChannelCost, observatio
 		return
 	}
 	cost.AttemptedAt = now.Unix()
-	if !observation.ok {
+	if !observation.ok || !isValidUpstreamRatio(observation.ratio) {
 		// 沿用未过期的旧结果，同时记下这次为什么没取到新的。
-		cost.Reason = observation.reason
+		if observation.reason != "" {
+			cost.Reason = observation.reason
+		} else {
+			cost.Reason = priceMonitorRatioReasonUnavailable
+		}
 		switch {
 		case observation.kind != "":
 			// 失败响应也能确认上游类型（例如 sub2api 答复密钥未分配分组）。
 			cost.UpstreamKind = observation.kind
-		case observation.reason == priceMonitorRatioReasonSub2APIUnsupported && cost.UpstreamKind == priceMonitorUpstreamKindSub2API,
-			observation.reason == priceMonitorRatioReasonNotSupported && cost.UpstreamKind == priceMonitorUpstreamKindNewAPI:
+		case cost.Reason == priceMonitorRatioReasonSub2APIUnsupported && cost.UpstreamKind == priceMonitorUpstreamKindSub2API,
+			cost.Reason == priceMonitorRatioReasonNotSupported && cost.UpstreamKind == priceMonitorUpstreamKindNewAPI:
 			// 记下的网关不再提供对应接口（换了网关、改了地址或降级），下一轮重新识别。
 			cost.UpstreamKind = ""
 		}
@@ -414,11 +494,18 @@ func applyPriceMonitorRatioObservation(cost *PriceMonitorChannelCost, observatio
 	if observation.kind != "" {
 		cost.UpstreamKind = observation.kind
 	}
-	cost.PeakMultiplier = observation.peakMultiplier
+	cost.PeakMultiplier = nil
+	if observation.peakMultiplier != nil && isValidUpstreamRatio(*observation.peakMultiplier) {
+		cost.PeakMultiplier = floatPointer(*observation.peakMultiplier)
+	}
 	cost.PeakWindow = observation.peakWindow
 	cost.UpstreamGroup = observation.group
 	cost.UpstreamGroups = observation.groups
 	cost.UpstreamRatio = floatPointer(observation.ratio)
+	cost.EffectiveUpstreamRatio = nil
+	if observation.worstCaseRatio != nil && isValidUpstreamRatio(*observation.worstCaseRatio) && !nearlyEqual(*observation.worstCaseRatio, observation.ratio) {
+		cost.EffectiveUpstreamRatio = floatPointer(*observation.worstCaseRatio)
+	}
 	cost.RatioSource = observation.source
 	cost.ObservedAt = now.Unix()
 	cost.Reason = ""
@@ -428,10 +515,13 @@ func clearPriceMonitorRatioObservation(cost *PriceMonitorChannelCost) {
 	cost.UpstreamGroup = ""
 	cost.UpstreamGroups = nil
 	cost.UpstreamRatio = nil
+	cost.EffectiveUpstreamRatio = nil
 	cost.RatioSource = ""
 	cost.ObservedAt = 0
 	cost.PeakMultiplier = nil
 	cost.PeakWindow = ""
+	cost.NextKeyCursor = 0
+	cost.KeyObservations = nil
 }
 
 // priceMonitorCostsDueNow 返回一份所有渠道都到期的核对结果（不改传入的快照）：快照升级后
@@ -522,7 +612,7 @@ func priceMonitorUpstreamErrorReason(err error) string {
 	var statusErr *priceMonitorUpstreamStatusError
 	if errors.As(err, &statusErr) {
 		if statusErr.challenge {
-			return "challenge"
+			return priceMonitorRatioReasonChallenge
 		}
 		switch {
 		case statusErr.status == http.StatusUnauthorized || statusErr.status == http.StatusForbidden:
@@ -679,24 +769,29 @@ func (r *priceMonitorOfficialResolver) load(ctx context.Context, account *priceM
 	account.ratios = map[string]float64{}
 	for name, entry := range groups.Data {
 		// auto 的 ratio 是说明文字，不是数字，不进倍率表。
-		if ratio, numeric := asFloat64(entry.Ratio); numeric && ratio >= 0 {
+		if ratio, numeric := asFloat64(entry.Ratio); numeric && isValidUpstreamRatio(ratio) {
 			account.ratios[name] = ratio
 		}
 	}
 }
 
-// keyGroup 返回一把密钥的令牌分组（空串表示跟随账号分组）或失败原因。调用方持有 account.mu。
-func (r *priceMonitorOfficialResolver) keyGroup(ctx context.Context, account *priceMonitorAccount, channel *model.Channel, baseURL, key string) (string, string) {
+// lookupKeyGroupCached 仅查内存里的脱敏密钥缓存；needsSearch 为真时需走 /api/token/search。
+// 调用方持有 account.mu。
+func (r *priceMonitorOfficialResolver) lookupKeyGroupCached(account *priceMonitorAccount, key string) (group, reason string, needsSearch bool) {
 	groups := account.groupsByMask[priceMonitorMaskTokenKey(key)]
 	if len(groups) == 1 {
-		for group := range groups {
-			return group, ""
+		for g := range groups {
+			return g, "", false
 		}
 	}
 	if len(groups) == 0 && account.complete {
-		return "", priceMonitorRatioReasonKeyNotInAccount
+		return "", priceMonitorRatioReasonKeyNotInAccount, false
 	}
-	// 脱敏形式对上多个分组，或令牌列表没读全：按密钥精确搜索（不带通配符即精确匹配）。
+	return "", "", true
+}
+
+// searchKeyGroup 按完整密钥精确搜索令牌分组（受 SearchRateLimit 约束）。调用方持有 account.mu。
+func (r *priceMonitorOfficialResolver) searchKeyGroup(ctx context.Context, account *priceMonitorAccount, channel *model.Channel, baseURL, key string) (string, string) {
 	if account.searchReason != "" {
 		return "", account.searchReason
 	}
@@ -716,19 +811,42 @@ func (r *priceMonitorOfficialResolver) keyGroup(ctx context.Context, account *pr
 	return strings.TrimSpace(search.Data.Items[0].Group), ""
 }
 
-// fetch 用官方接口取渠道密钥的上游分组与倍率（设计 §3.1）：令牌列表（必要时逐把搜索）得到令牌
-// 分组，为空表示跟随账号分组（/api/user/self）；/api/user/self/groups 得到各分组对本账号的倍率
-// （已含分组间特殊倍率）。多把密钥分属不同分组时取倍率最高的。
-func (r *priceMonitorOfficialResolver) fetch(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
-	keys := priceMonitorEnabledKeys(channel)
-	if len(keys) > priceMonitorOfficialMaxKeys {
-		keys = keys[:priceMonitorOfficialMaxKeys]
+// resolveSelfGroup 查询并缓存账号默认分组（/api/user/self）。调用方持有 account.mu。
+func (r *priceMonitorOfficialResolver) resolveSelfGroup(ctx context.Context, account *priceMonitorAccount, channel *model.Channel, baseURL string) (string, string) {
+	if account.selfGroup == nil && account.selfReason == "" {
+		var self priceMonitorUserSelfResponse
+		if err := priceMonitorUpstreamGet(ctx, r.timeout, channel, baseURL, "/api/user/self", &self); err != nil {
+			account.selfReason = priceMonitorUpstreamErrorReason(err)
+		} else if !self.Success {
+			account.selfReason = priceMonitorRatioReasonUnavailable
+		} else {
+			selfGroup := strings.TrimSpace(self.Data.Group)
+			account.selfGroup = &selfGroup
+		}
 	}
-	return r.fetchKeys(ctx, channel, keys)
+	if account.selfReason != "" {
+		return "", account.selfReason
+	}
+	return *account.selfGroup, ""
+}
+
+// keyGroup 返回一把密钥的令牌分组（空串表示跟随账号分组）或失败原因。调用方持有 account.mu。
+func (r *priceMonitorOfficialResolver) keyGroup(ctx context.Context, account *priceMonitorAccount, channel *model.Channel, baseURL, key string) (string, string) {
+	group, reason, needsSearch := r.lookupKeyGroupCached(account, key)
+	if !needsSearch {
+		return group, reason
+	}
+	return r.searchKeyGroup(ctx, account, channel, baseURL, key)
+}
+
+// fetch 用官方接口取渠道密钥的上游分组与倍率（统一采集层）。
+func (r *priceMonitorOfficialResolver) fetch(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
+	collector := &upstreamRatioCollector{official: r, timeout: r.timeout}
+	return collector.collectNewAPI(ctx, channel, upstreamRatioRotationStateFrom(ctx))
 }
 
 func (r *priceMonitorOfficialResolver) fetchKeys(ctx context.Context, channel *model.Channel, keys []string) priceMonitorRatioObservation {
-	baseURL := priceMonitorAccountBaseURL(channel)
+	baseURL := upstreamRatioBaseURL(channel, true)
 	if !strings.HasPrefix(baseURL, "http") {
 		return priceMonitorRatioObservation{reason: priceMonitorRatioReasonNotSupported}
 	}
@@ -754,21 +872,11 @@ func (r *priceMonitorOfficialResolver) fetchKeys(ctx context.Context, channel *m
 			return priceMonitorRatioObservation{reason: reason}
 		}
 		if group == "" {
-			if account.selfGroup == nil && account.selfReason == "" {
-				var self priceMonitorUserSelfResponse
-				if err := priceMonitorUpstreamGet(ctx, r.timeout, channel, baseURL, "/api/user/self", &self); err != nil {
-					account.selfReason = priceMonitorUpstreamErrorReason(err)
-				} else if !self.Success {
-					account.selfReason = priceMonitorRatioReasonUnavailable
-				} else {
-					selfGroup := strings.TrimSpace(self.Data.Group)
-					account.selfGroup = &selfGroup
-				}
+			selfGroup, selfReason := r.resolveSelfGroup(ctx, account, channel, baseURL)
+			if selfReason != "" {
+				return priceMonitorRatioObservation{reason: selfReason}
 			}
-			if account.selfReason != "" {
-				return priceMonitorRatioObservation{reason: account.selfReason}
-			}
-			group = *account.selfGroup
+			group = selfGroup
 		}
 		if group == "" {
 			return priceMonitorRatioObservation{reason: priceMonitorRatioReasonGroupMissing}
@@ -789,7 +897,7 @@ func (r *priceMonitorOfficialResolver) fetchKeys(ctx context.Context, channel *m
 	observation := priceMonitorRatioObservation{ok: true, source: priceMonitorRatioSourceOfficial, ratio: -1}
 	for _, group := range names {
 		ratio, exists := account.ratios[group]
-		if !exists {
+		if !exists || !isValidUpstreamRatio(ratio) {
 			return priceMonitorRatioObservation{reason: priceMonitorRatioReasonGroupMissing}
 		}
 		if ratio > observation.ratio {
@@ -805,19 +913,10 @@ func (r *priceMonitorOfficialResolver) fetchKeys(ctx context.Context, channel *m
 // priceMonitorEnabledKeys 返回渠道里未被禁用的密钥（去空白、去空串）。多密钥渠道里被禁用的密钥
 // 通常是在上游已失效的，拿它查分组只会得到"不在账号下"。状态表里没有记录的密钥是启用的。
 func priceMonitorEnabledKeys(channel *model.Channel) []string {
-	statuses := channel.ChannelInfo.MultiKeyStatusList
-	keys := make([]string, 0)
-	for index, key := range channel.GetKeys() {
-		key = strings.TrimSpace(key)
-		if key == "" {
-			continue
-		}
-		if channel.ChannelInfo.IsMultiKey {
-			if status, recorded := statuses[index]; recorded && status != common.ChannelStatusEnabled {
-				continue
-			}
-		}
-		keys = append(keys, key)
+	enabled := enabledChannelKeys(channel)
+	keys := make([]string, len(enabled))
+	for i, item := range enabled {
+		keys[i] = item.key
 	}
 	return keys
 }
@@ -827,48 +926,25 @@ func priceMonitorEnabledKeys(channel *model.Channel) []string {
 // fetchPriceMonitorLogGroupRatio 用渠道密钥查上游 /api/log/token，取最近一条带倍率的消费日志（设计 §3.2）。
 // 倍率：user_group_ratio ≥ 0 时是该用户在该分组的专属倍率，否则取 group_ratio（官方默认 −1 表示无专属倍率）。
 func fetchPriceMonitorLogGroupRatio(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
-	keys := priceMonitorEnabledKeys(channel)
-	if len(keys) == 0 {
-		return priceMonitorRatioObservation{reason: priceMonitorRatioReasonNoSource}
-	}
-	result, err := service.QueryUpstreamLogs(ctx, channel.GetBaseURL(),
-		service.UpstreamLogCredential{Token: keys[0]},
-		service.UpstreamLogFilters{Type: model.LogTypeConsume}, 1, 50)
-	if err != nil {
-		return priceMonitorRatioObservation{reason: priceMonitorLogErrorReason(err)}
-	}
-	var newest *service.UpstreamLogItem
-	var newestRatio float64
-	for i := range result.Items {
-		item := &result.Items[i]
-		ratio, ok := priceMonitorLogItemRatio(item.Other)
-		if !ok {
-			continue
-		}
-		if newest == nil || item.CreatedAt > newest.CreatedAt {
-			newest, newestRatio = item, ratio
+	timeout := 15 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		if remaining := time.Until(deadline); remaining > 0 {
+			timeout = remaining
 		}
 	}
-	if newest == nil {
-		return priceMonitorRatioObservation{reason: priceMonitorRatioReasonNoConsumeLog}
-	}
-	group := strings.TrimSpace(newest.Group)
-	if group == "" {
-		if value, ok := newest.Other["group"].(string); ok {
-			group = strings.TrimSpace(value)
-		}
-	}
-	return priceMonitorRatioObservation{ok: true, source: priceMonitorRatioSourceLog, group: group, ratio: newestRatio}
+	collector := &upstreamRatioCollector{timeout: timeout}
+	obs, _ := collector.collectLog(ctx, channel, priceMonitorLogMaxKeyAttempts)
+	return obs
 }
 
 func priceMonitorLogItemRatio(other map[string]interface{}) (float64, bool) {
 	if other == nil {
 		return 0, false
 	}
-	if special, ok := asFloat64(other["user_group_ratio"]); ok && special >= 0 {
+	if special, ok := asFloat64(other["user_group_ratio"]); ok && isValidUpstreamRatio(special) {
 		return special, true
 	}
-	if ratio, ok := asFloat64(other["group_ratio"]); ok && ratio >= 0 {
+	if ratio, ok := asFloat64(other["group_ratio"]); ok && isValidUpstreamRatio(ratio) {
 		return ratio, true
 	}
 	return 0, false

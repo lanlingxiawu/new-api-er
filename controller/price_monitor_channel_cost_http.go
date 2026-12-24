@@ -53,7 +53,7 @@ func UpdatePriceMonitorChannelCostRatio(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgPriceMonitorCostRatioInvalid, map[string]any{"Max": maxPriceMonitorCostRatio})
 		return
 	}
-	channel, err := model.GetChannelById(channelId, false)
+	channel, err := model.GetChannelById(channelId, true)
 	if err != nil || channel == nil || channel.Status != common.ChannelStatusEnabled {
 		common.ApiErrorI18n(c, i18n.MsgPriceMonitorChannelUnavailable)
 		return

@@ -126,11 +126,13 @@ func TestFetchSub2APIRatio(t *testing.T) {
 		assert.Nil(t, got.peakMultiplier)
 	})
 
-	t.Run("a peak multiplier is taken as the worst case", func(t *testing.T) {
+	t.Run("a peak multiplier keeps base ratio for cost check and worst case for floor", func(t *testing.T) {
 		api := &fakeSub2API{billing: map[string]string{"sk-a": sub2apiBilling(1, 1, `"peak_rate_enabled":true,"peak_start":"18:00","peak_end":"23:00","peak_rate_multiplier":1.5,"timezone":"Asia/Shanghai"`)}}
 		got := sub2apiRatio(sub2apiChannel(1, api.server(t).URL, "sk-a"))
 		require.True(t, got.ok, got.reason)
-		assert.InDelta(t, 1.5, got.ratio, 1e-9)
+		assert.InDelta(t, 1.0, got.ratio, 1e-9)
+		require.NotNil(t, got.worstCaseRatio)
+		assert.InDelta(t, 1.5, *got.worstCaseRatio, 1e-9)
 		require.NotNil(t, got.peakMultiplier)
 		assert.InDelta(t, 1.5, *got.peakMultiplier, 1e-9)
 		assert.Equal(t, "18:00-23:00 Asia/Shanghai", got.peakWindow)

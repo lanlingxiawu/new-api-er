@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,12 +20,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var integrationTestChannelIDSeq atomic.Int64
+
 func integrationTestChannelID() int {
-	id := int(time.Now().UnixNano() % 2000000000)
-	if id <= 0 {
-		return 1
+	base := time.Now().UnixNano() % 1_000_000_000
+	if base < 1000 {
+		base = 1000
 	}
-	return id
+	return int(base + integrationTestChannelIDSeq.Add(1)*1000)
 }
 
 func prepareChannelSequenceForIntegration(t *testing.T) {
@@ -69,12 +72,7 @@ func TestChannelCostMonitorNewAPIFullLifecycle(t *testing.T) {
 
 	first := processChannelCostMonitor(context.Background(), reloadCostMonitorForIntegration(t, channel.Id), channel, collector)
 	require.NoError(t, first.err)
-	assert.Equal(t, model.ChannelCostMonitorStateOK, first.state)
-	assert.Equal(t, 0.5, model.GetChannelCostRatio(channel.Id))
-
-	second := processChannelCostMonitor(context.Background(), reloadCostMonitorForIntegration(t, channel.Id), channel, collector)
-	require.NoError(t, second.err)
-	assert.True(t, second.tripped)
+	assert.True(t, first.tripped)
 	assert.Equal(t, 0.5, model.GetChannelCostRatio(channel.Id))
 	stored, err := model.GetChannelById(channel.Id, false)
 	require.NoError(t, err)

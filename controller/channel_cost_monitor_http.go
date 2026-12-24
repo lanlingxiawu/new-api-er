@@ -99,7 +99,7 @@ func UpdateChannelCostMonitor(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgChannelCostMonitorPlatformMismatch)
 		return
 	}
-	if (channel.Type == constant.ChannelTypeSub2API) != (platform == model.ChannelCostMonitorPlatformSub2API) {
+	if channel.Type == constant.ChannelTypeSub2API && platform != model.ChannelCostMonitorPlatformSub2API {
 		common.ApiErrorI18n(c, i18n.MsgChannelCostMonitorPlatformMismatch)
 		return
 	}
@@ -163,6 +163,7 @@ func ConfirmChannelCostMonitor(c *gin.Context) {
 		"ratio":          *request.Ratio,
 		"enable_channel": request.EnableChannel,
 	})
+	refreshPriceMonitorAfterChange(c)
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": monitor})
 }
 

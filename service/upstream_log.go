@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -161,6 +162,8 @@ type UpstreamLogCredential struct {
 	APIUser string
 	// AccountScope 为真时查询上游账号自己的日志（/api/log/self）。
 	AccountScope bool
+	// Proxy 非空时沿用渠道代理，与账号余额、价格巡检客户端保持一致。
+	Proxy string
 }
 
 // UpstreamLogFilters 复用现有日志查询语义的筛选条件；空值不下发。
@@ -263,19 +266,35 @@ var upstreamLogOtherAllowlist = map[string]bool{
 }
 
 // 专用的有界信号量与 http.Client，与 relay 连接池完全隔离。
+// 延迟初始化以读取 common.InitEnv 之后的 TLSInsecureSkipVerify 配置。
 var (
-	upstreamLogSem    = make(chan struct{}, upstreamLogMaxConcurrency)
-	upstreamLogClient = &http.Client{
-		Timeout: upstreamLogTotalTimeout,
-		Transport: &http.Transport{
+	upstreamLogSem        = make(chan struct{}, upstreamLogMaxConcurrency)
+	upstreamLogClientOnce sync.Once
+	upstreamLogClient     *http.Client
+)
+
+func upstreamLogHTTPClient(proxy string) (*http.Client, error) {
+	if strings.TrimSpace(proxy) != "" {
+		return GetHttpClientWithProxy(proxy)
+	}
+	upstreamLogClientOnce.Do(func() {
+		transport := &http.Transport{
 			DialContext:           (&net.Dialer{Timeout: upstreamLogDialTimeout}).DialContext,
 			ResponseHeaderTimeout: upstreamLogResponseHeaderTO,
 			MaxIdleConns:          upstreamLogMaxConcurrency,
 			MaxIdleConnsPerHost:   upstreamLogMaxConcurrency,
 			IdleConnTimeout:       30 * time.Second,
-		},
-	}
-)
+		}
+		if common.TLSInsecureSkipVerify {
+			transport.TLSClientConfig = common.InsecureTLSConfig.Clone()
+		}
+		upstreamLogClient = &http.Client{
+			Timeout:   upstreamLogTotalTimeout,
+			Transport: transport,
+		}
+	})
+	return upstreamLogClient, nil
+}
 
 // normalizeUpstreamLogURL 从渠道 base_url 生成上游日志查询 URL。
 // 只接受 http/https，去掉末尾 /v1，禁止 userinfo 与 fragment。
@@ -494,7 +513,9 @@ func queryUpstreamTokenRecentLogs(ctx context.Context, baseURL string, cred Upst
 
 // doUpstreamLogRequest 发起单次上游请求并解析响应。
 func doUpstreamLogRequest(ctx context.Context, fullURL string, cred UpstreamLogCredential, pageSize int) (result *UpstreamLogResult, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	callCtx, cancel := context.WithTimeout(ctx, upstreamLogTotalTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, fullURL, nil)
 	if err != nil {
 		return nil, ErrUpstreamLogBaseURLInvalid
 	}
@@ -504,7 +525,11 @@ func doUpstreamLogRequest(ctx context.Context, fullURL string, cred UpstreamLogC
 		req.Header.Set("New-Api-User", cred.APIUser)
 	}
 
-	resp, err := upstreamLogClient.Do(req)
+	client, err := upstreamLogHTTPClient(cred.Proxy)
+	if err != nil {
+		return nil, ErrUpstreamLogUnavailable
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || isTimeoutErr(err) {
 			return nil, ErrUpstreamLogTimeout

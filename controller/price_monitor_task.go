@@ -246,7 +246,19 @@ func runPriceMonitorCheck(ctx context.Context, startedAt time.Time) {
 		// 升级后新增了取数方式（如 sub2api），上一轮没取到的渠道立即重试，不等刷新间隔。
 		previousCosts = priceMonitorCostsDueNow(previousCosts)
 	}
-	channelCosts := resolvePriceMonitorUpstreamRatios(ratioCtx, channels, channelSourceNames, previousCosts, setting, time.Now(), fetcher)
+	var costMonitors map[int]*model.ChannelCostMonitor
+	if model.DB != nil && len(channelSourceNames) > 0 {
+		ids := make([]int, 0, len(channelSourceNames))
+		for id := range channelSourceNames {
+			ids = append(ids, id)
+		}
+		if loaded, loadErr := model.GetChannelCostMonitors(ids); loadErr != nil {
+			common.SysError("price monitor failed to load channel cost monitors: " + loadErr.Error())
+		} else {
+			costMonitors = loaded
+		}
+	}
+	channelCosts := resolvePriceMonitorUpstreamRatiosWithMonitors(ratioCtx, channels, channelSourceNames, previousCosts, costMonitors, setting, time.Now(), fetcher)
 	cancelRatio()
 	// 从这里开始读平台定价与成本系数；之后发生的改动由保存后的补算覆盖（见 priceMonitorRefreshPending）。
 	priceMonitorRefreshPending.Store(false)

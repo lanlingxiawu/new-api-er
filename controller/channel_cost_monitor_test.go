@@ -179,19 +179,12 @@ func TestChannelCostMonitorNewAPIRotationCoversAllKeys(t *testing.T) {
 	collector := newChannelCostMonitorCollector()
 	first := collector.collect(context.Background(), monitor, channel)
 	require.Empty(t, first.reason)
-	assert.Equal(t, 1.0, first.ratio)
-	monitor.Observation = first.observation
-	monitor.BaselineFingerprint = priceMonitorRatioSourceFingerprint(channel)
-
-	second := collector.collect(context.Background(), monitor, channel)
-	require.Empty(t, second.reason)
-	assert.Equal(t, 1.5, second.ratio, "the sixth key participates in the highest ratio")
-	assert.Equal(t, 1, api.listCalls, "the account token list is shared across rotation windows")
+	assert.Equal(t, 1.5, first.ratio, "a complete token list covers all enabled keys in the first round")
+	assert.Equal(t, 1, api.listCalls, "the account token list is loaded once")
 	assert.Zero(t, api.searchCalls, "the complete token list avoids rate-limited searches")
 	var observation channelCostMonitorObservation
-	require.NoError(t, common.UnmarshalJsonStr(second.observation, &observation))
+	require.NoError(t, common.UnmarshalJsonStr(first.observation, &observation))
 	assert.Len(t, observation.Keys, 6)
-	assert.Equal(t, 4, observation.NextKeyCursor)
 }
 
 func TestChannelCostMonitorSub2APIRotationAndBaseRatio(t *testing.T) {

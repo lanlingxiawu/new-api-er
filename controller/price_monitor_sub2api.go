@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -136,20 +135,11 @@ func sub2apiBillingRecognised(err error) bool {
 // sub2apiWorstCaseRatio 返回按最坏情况估的倍率：分组设了高于 1 的高峰倍率时按高峰时段计。
 // 高峰倍率低于 1（高峰打折）时不影响最坏情况，但仍返回供页面说明。
 func sub2apiWorstCaseRatio(billing sub2apiKeyBilling) (float64, *float64, string) {
-	ratio := billing.ResolvedRateMultiplier
-	if !billing.PeakRateEnabled || billing.PeakRateMultiplier == nil {
-		return ratio, nil, ""
+	_, worstCase, peak, window, valid := sub2apiRatioBreakdown(billing)
+	if !valid {
+		return -1, nil, ""
 	}
-	peak := *billing.PeakRateMultiplier
-	if peak > 1 {
-		ratio *= peak
-	}
-	window := ""
-	if billing.PeakStart != "" && billing.PeakEnd != "" {
-		window = billing.PeakStart + "-" + billing.PeakEnd
-	}
-	window = strings.TrimSpace(window + " " + billing.Timezone)
-	return ratio, floatPointer(peak), window
+	return worstCase, peak, window
 }
 
 // sub2api 在同一 IP 60 秒内出现 120 次无效密钥时会封禁该 IP 60 秒，连同我们发往它的转发流量。
@@ -399,73 +389,11 @@ func fetchPriceMonitorSub2APIRatio(ctx context.Context, timeout time.Duration, c
 	return newPriceMonitorSub2APIProber(timeout, nil).fetch(ctx, channel)
 }
 
-// fetch 用渠道密钥取 sub2api 上的实际倍率（设计 §4.2）。
-// 多密钥渠道逐把查未禁用的密钥（最多 priceMonitorOfficialMaxKeys 把），取最高的；
-// 被拒（401）或未分配分组（403）的密钥跳过，全部如此才算失败。每个请求受 timeout 约束。
-// 失败响应确认上游是 sub2api 时，观察结果带上 kind，下一轮直接走 sub2api。
+// fetch 用渠道密钥取 sub2api 上的实际倍率（统一采集层）：
+// 返回的基础倍率用于成本核对，高峰最坏倍率写入 worstCaseRatio 供亏损判定与保本下限使用。
 func (p *priceMonitorSub2APIProber) fetch(ctx context.Context, channel *model.Channel) priceMonitorRatioObservation {
-	keys := priceMonitorEnabledKeys(channel)
-	if len(keys) == 0 {
-		return priceMonitorRatioObservation{reason: priceMonitorRatioReasonNoSource}
-	}
-	if len(keys) > priceMonitorOfficialMaxKeys {
-		keys = keys[:priceMonitorOfficialMaxKeys]
-	}
-	baseURL := strings.TrimRight(strings.TrimSpace(channel.GetBaseURL()), "/")
-	if !strings.HasPrefix(baseURL, "http") {
-		return priceMonitorRatioObservation{reason: priceMonitorRatioReasonSub2APIUnsupported}
-	}
-	host := priceMonitorRatioHost(channel)
-	client, err := priceMonitorUpstreamHTTPClient(channel.GetSetting().Proxy)
-	if err != nil {
-		return priceMonitorRatioObservation{reason: priceMonitorRatioReasonUnavailable}
-	}
-	best := priceMonitorRatioObservation{ratio: -1}
-	failure := priceMonitorRatioObservation{}
-	for _, key := range keys {
-		callCtx, cancel := context.WithTimeout(ctx, p.timeout)
-		billing, answered, err := p.run.fetchKeyBilling(callCtx, client, host, baseURL, key, priceMonitorSub2APIRatioLimit)
-		cancel()
-		if !answered {
-			if best.ok {
-				return best
-			}
-			return priceMonitorRatioObservation{reason: priceMonitorRatioReasonWaiting}
-		}
-		if err != nil {
-			reason := sub2apiBillingErrorReason(err)
-			observed := priceMonitorRatioObservation{reason: reason}
-			if sub2apiBillingRecognised(err) {
-				observed.kind = priceMonitorUpstreamKindSub2API
-			}
-			switch reason {
-			case priceMonitorRatioReasonRejected, priceMonitorRatioReasonSub2APINoGroup:
-				if failure.reason == "" || observed.kind != "" {
-					failure = observed
-				}
-				continue
-			}
-			return observed
-		}
-		ratio, peak, window := sub2apiWorstCaseRatio(billing)
-		if ratio < 0 {
-			return priceMonitorRatioObservation{reason: priceMonitorRatioReasonUnavailable}
-		}
-		if ratio > best.ratio {
-			best = priceMonitorRatioObservation{
-				ok:             true,
-				ratio:          ratio,
-				source:         priceMonitorRatioSourceSub2API,
-				kind:           priceMonitorUpstreamKindSub2API,
-				peakMultiplier: peak,
-				peakWindow:     window,
-			}
-		}
-	}
-	if best.ok {
-		return best
-	}
-	return failure
+	collector := &upstreamRatioCollector{sub2api: p.run, timeout: p.timeout}
+	return collector.collectSub2API(ctx, channel, upstreamRatioRotationStateFrom(ctx), priceMonitorSub2APIRatioLimit)
 }
 
 // ── 模型广场价格 ────────────────────────────────────────────────────────────
@@ -509,7 +437,7 @@ func fetchSub2APIPlazaPricing(ctx context.Context, client *http.Client, upstream
 	if err != nil {
 		return nil, err
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(channel.GetBaseURL()), "/")
+	baseURL := upstreamRatioBaseURL(channel, false)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+sub2apiModelPlazaPath, nil)
 	if err != nil {
 		return nil, err
@@ -549,7 +477,7 @@ func fetchSub2APIPlazaPricing(ctx context.Context, client *http.Client, upstream
 	if run == nil {
 		run = newPriceMonitorSub2APIRun()
 	}
-	host := priceMonitorRatioHost(channel)
+	host := upstreamCollectionHost(channel, false)
 	lastReason := priceMonitorRatioReasonNoSource
 	for _, key := range keys {
 		// 取价只用限额里不属于倍率步骤的那部分（见 priceMonitorSub2APIRatioReserve）。

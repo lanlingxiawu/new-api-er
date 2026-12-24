@@ -3,11 +3,14 @@ package controller
 import (
 	"errors"
 	"sort"
+	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/price_monitor_setting"
 )
 
 // 改价、改成本系数之后就地重算快照，不等下一轮巡检（设计 §5.3、§4）。
@@ -24,10 +27,16 @@ var (
 	errPriceMonitorSnapshotSuperseded = errors.New("price monitor snapshot superseded by a newer check")
 
 	// 以下是接缝，测试替换为固定数据；生产读当前定价与渠道。
-	priceMonitorRefreshPricingData = getLocalPricingSyncData
-	priceMonitorRefreshChannels    = func() ([]*model.Channel, error) { return model.GetAllChannels(0, 0, true, false) }
-	priceMonitorRefreshCostRatio   = model.GetChannelCostRatio
-	priceMonitorRefreshConfigured  = priceMonitorCostRatioConfigured
+	priceMonitorRefreshPricingData  = getLocalPricingSyncData
+	priceMonitorRefreshChannels     = func() ([]*model.Channel, error) { return model.GetAllChannels(0, 0, true, false) }
+	priceMonitorRefreshCostRatio    = model.GetChannelCostRatio
+	priceMonitorRefreshConfigured   = priceMonitorCostRatioConfigured
+	priceMonitorRefreshCostMonitors = func(channelIDs []int) (map[int]*model.ChannelCostMonitor, error) {
+		if model.DB == nil || len(channelIDs) == 0 {
+			return nil, nil
+		}
+		return model.GetChannelCostMonitors(channelIDs)
+	}
 )
 
 // refreshPriceMonitorSnapshotInPlace 用当前平台定价与快照里已存的来源价格重算整份快照：
@@ -83,22 +92,50 @@ func recomputePriceMonitorSnapshot(base PriceMonitorSnapshot) (PriceMonitorSnaps
 		next.MatrixItems[i] = recomputePriceMonitorRow(item, localData)
 	}
 
-	next.ChannelCosts = make(map[string]PriceMonitorChannelCost, len(base.ChannelCosts))
-	for key, cost := range base.ChannelCosts {
-		next.ChannelCosts[key] = cost
-	}
-	applyPriceMonitorChannelCostStatus(next.ChannelCosts, priceMonitorRefreshCostRatio, priceMonitorRefreshConfigured())
-
 	channels, err := priceMonitorRefreshChannels()
 	if err != nil {
 		return PriceMonitorSnapshot{}, err
 	}
 	sourceNames := make(map[int]string, len(base.SourceHeaders))
+	channelIDs := make([]int, 0, len(base.SourceHeaders))
 	for _, header := range base.SourceHeaders {
 		if header.Type == priceSourceChannel && header.ChannelId > 0 {
 			sourceNames[header.ChannelId] = header.Key
+			channelIDs = append(channelIDs, header.ChannelId)
 		}
 	}
+
+	next.ChannelCosts = make(map[string]PriceMonitorChannelCost, len(base.ChannelCosts))
+	for key, cost := range base.ChannelCosts {
+		next.ChannelCosts[key] = cost
+	}
+	if monitors, monitorErr := priceMonitorRefreshCostMonitors(channelIDs); monitorErr != nil {
+		common.SysError("price monitor refresh failed to load channel cost monitors: " + monitorErr.Error())
+	} else if len(monitors) > 0 {
+		maxAge := time.Duration(price_monitor_setting.GetPriceMonitorSetting().Normalized().UpstreamRatioMaxAgeDays) * 24 * time.Hour
+		now := time.Now()
+		for _, channel := range channels {
+			if channel == nil {
+				continue
+			}
+			sourceKey, ok := sourceNames[channel.Id]
+			if !ok {
+				continue
+			}
+			fingerprint := priceMonitorRatioSourceFingerprint(channel)
+			projected, ok := projectCostMonitorToPriceMonitorCost(channel, sourceKey, monitors[channel.Id], fingerprint)
+			if !ok || now.Sub(time.Unix(projected.ObservedAt, 0)) > maxAge {
+				continue
+			}
+			key := strconv.Itoa(channel.Id)
+			existing := next.ChannelCosts[key]
+			if projected.ObservedAt >= existing.ObservedAt {
+				next.ChannelCosts[key] = projected
+			}
+		}
+	}
+	applyPriceMonitorChannelCostStatus(next.ChannelCosts, priceMonitorRefreshCostRatio, priceMonitorRefreshConfigured())
+
 	contexts := buildPriceMonitorLossContexts(channels, sourceNames, next.ChannelCosts)
 	applyPriceMonitorLossVerdicts(next.SourceHeaders, next.MatrixItems, contexts)
 
@@ -197,8 +234,10 @@ func priceMonitorChannelCostList(snapshot PriceMonitorSnapshot) []PriceMonitorCh
 	applyPriceMonitorChannelCostStatus(costs, priceMonitorRefreshCostRatio, priceMonitorRefreshConfigured())
 	list := make([]PriceMonitorChannelCost, 0, len(costs))
 	for _, cost := range costs {
-		// 摘要只供巡检判断渠道配置是否变过，页面用不到，不外发。
+		// 摘要与多密钥轮转状态只供内部刷新使用，页面用不到，不外发。
 		cost.SourceFingerprint = ""
+		cost.NextKeyCursor = 0
+		cost.KeyObservations = nil
 		list = append(list, cost)
 	}
 	rank := map[string]int{

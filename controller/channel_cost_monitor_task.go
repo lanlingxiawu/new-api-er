@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/price_monitor_setting"
 
+	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
 )
 
@@ -73,13 +74,7 @@ func runChannelCostMonitorTask(ctx context.Context, report func(processed, total
 		if err != nil {
 			return channelCostMonitorTaskSummary{}, err
 		}
-		host := priceMonitorRatioHost(channel)
-		if monitor.Platform == model.ChannelCostMonitorPlatformNewAPI {
-			collectionChannel := *channel
-			accountBaseURL := priceMonitorAccountBaseURL(channel)
-			collectionChannel.BaseURL = &accountBaseURL
-			host = priceMonitorRatioHost(&collectionChannel)
-		}
+		host := upstreamCollectionHost(channel, monitor.Platform == model.ChannelCostMonitorPlatformNewAPI)
 		group := groups[host]
 		if group == nil {
 			group = &channelCostMonitorWorkGroup{channels: map[int]*model.Channel{}}
@@ -107,6 +102,10 @@ func runChannelCostMonitorTask(ctx context.Context, report func(processed, total
 					channel := group.channels[monitor.ChannelId]
 					outcome := runChannelCostMonitorSafely(ctx, monitor, channel, collector)
 					results <- channelCostMonitorWorkResult{channel: channel, monitor: monitor, outcome: outcome}
+					if outcome.rateLimited {
+						// 收到 429 本轮跳过该主机剩余渠道，避免继续触发上游限流。
+						break
+					}
 				}
 			}
 		})
@@ -160,6 +159,9 @@ func handleChannelCostMonitorSideEffects(channel *model.Channel, monitor *model.
 	if outcome.err != nil {
 		return
 	}
+	if outcome.updated || outcome.tripped || outcome.ratioChanged {
+		triggerPriceMonitorRefreshAfterCostMonitor()
+	}
 	previousState := monitor.State
 	switch {
 	case outcome.tripped:
@@ -175,6 +177,22 @@ func handleChannelCostMonitorSideEffects(channel *model.Channel, monitor *model.
 	case monitor.BaselineFingerprint != "" && monitor.BaselineFingerprint != priceMonitorRatioSourceFingerprint(channel):
 		notifyChannelCostMonitor(i18n.MsgChannelCostMonitorNotifyBaseline, channel, outcome.ratio)
 	}
+}
+
+func triggerPriceMonitorRefreshAfterCostMonitor() {
+	if !common.IsMasterNode {
+		return
+	}
+	gopool.Go(func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				common.SysError(fmt.Sprintf("panic during price monitor refresh after cost monitor: %v", recovered))
+			}
+		}()
+		if _, err := refreshPriceMonitorSnapshotInPlace(); err != nil {
+			common.SysError("price monitor refresh after cost monitor failed: " + err.Error())
+		}
+	})
 }
 
 func notifyChannelCostMonitor(messageKey string, channel *model.Channel, ratio float64) {

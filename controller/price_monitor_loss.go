@@ -83,17 +83,17 @@ func buildPriceMonitorLossContexts(channels []*model.Channel, sourceNames map[in
 			sellFactor = 1
 		}
 		// 成本系数取核对结果里的同一个值，判定与核对不会各读一次、读到不同的值。
-		configured := model.GetChannelCostRatio(channel.Id)
 		cost, hasCost := channelCosts[strconv.Itoa(channel.Id)]
-		if hasCost {
-			configured = cost.CostRatio
+		configured := cost.CostRatio
+		if !hasCost {
+			configured = model.GetChannelCostRatio(channel.Id)
 		}
 		contexts[sourceName] = priceMonitorLossContext{
 			ChannelId:     channel.Id,
 			SellFactor:    sellFactor,
 			Configured:    configured,
 			Valid:         true,
-			UpstreamRatio: cost.UpstreamRatio,
+			UpstreamRatio: cost.effectiveUpstreamRatio(),
 		}
 	}
 	return contexts
